@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.env
+data/
+scans_inbox/
+scans_archive/
+scans/
+*.zip
+.DS_Store
+Thumbs.db
