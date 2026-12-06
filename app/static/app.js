@@ -266,16 +266,36 @@
     }
   }
 
+  function updateFilterIndicator() {
+    let activeCount = 0;
+    if (state.filters.folder !== "all") activeCount += 1;
+    if (state.filters.tax_year) activeCount += 1;
+    if (state.filters.sort !== "scanned_desc") activeCount += 1;
+
+    const btn = $("filter-toggle-btn");
+    const badge = $("filter-active-badge");
+    const resetBtn = $("filter-reset-btn");
+    const hasActive = activeCount > 0;
+
+    btn.classList.toggle("has-active", hasActive);
+    badge.hidden = !hasActive;
+    badge.textContent = hasActive ? String(activeCount) : "";
+    resetBtn.hidden = !hasActive;
+  }
+
+  function setFilterPanelOpen(open) {
+    const panel = $("filter-panel");
+    const btn = $("filter-toggle-btn");
+    panel.hidden = !open;
+    btn.classList.toggle("active", open);
+    btn.setAttribute("aria-expanded", String(open));
+  }
+
   // ─── Rendering: Scan List ───────────────────────────────────────────────────
 
   function renderScanList() {
     const listEl = $("scan-list");
-    const summaryEl = $("list-summary");
     const queryActive = Boolean(state.filters.q.trim());
-
-    summaryEl.textContent = queryActive
-      ? `${state.total} match${state.total === 1 ? "" : "es"}`
-      : `${state.total} scan${state.total === 1 ? "" : "s"}`;
 
     if (state.scans.length === 0) {
       listEl.innerHTML = `
@@ -417,6 +437,7 @@
     const callout = $("status-callout");
     const confPct = Math.round((scan.confidence || 0) * 100);
     if (scan.status === "needs_review") {
+      callout.hidden = false;
       callout.className = "status-callout needs_review";
       callout.innerHTML = `
         <div>
@@ -425,13 +446,9 @@
         </div>
       `;
     } else {
-      callout.className = "status-callout filed";
-      callout.innerHTML = `
-        <div>
-          <strong>Filed in Google Drive · ${escapeHtml(scan.folder)}</strong>
-          Editing the name or folder here moves &amp; renames the file in Google Drive immediately.
-        </div>
-      `;
+      callout.hidden = true;
+      callout.className = "status-callout";
+      callout.innerHTML = "";
     }
 
     const folders = state.stats.configured_folders || [];
@@ -872,18 +889,43 @@
       });
     });
 
+    $("filter-toggle-btn").addEventListener("click", (e) => {
+      e.stopPropagation();
+      setFilterPanelOpen($("filter-panel").hidden);
+    });
+
+    document.addEventListener("click", (e) => {
+      if (!$("filter-panel").hidden && !$("filter-menu-wrap").contains(e.target)) {
+        setFilterPanelOpen(false);
+      }
+    });
+
+    $("filter-reset-btn").addEventListener("click", () => {
+      state.filters.folder = "all";
+      state.filters.tax_year = "";
+      state.filters.sort = "scanned_desc";
+      $("filter-folder").value = "all";
+      $("filter-year").value = "";
+      $("filter-sort").value = "scanned_desc";
+      updateFilterIndicator();
+      loadScans({ preserveSelection: true });
+    });
+
     $("filter-folder").addEventListener("change", (e) => {
       state.filters.folder = e.target.value;
+      updateFilterIndicator();
       loadScans({ preserveSelection: true });
     });
 
     $("filter-year").addEventListener("change", (e) => {
       state.filters.tax_year = e.target.value;
+      updateFilterIndicator();
       loadScans({ preserveSelection: true });
     });
 
     $("filter-sort").addEventListener("change", (e) => {
       state.filters.sort = e.target.value;
+      updateFilterIndicator();
       loadScans({ preserveSelection: true });
     });
 
@@ -1235,6 +1277,7 @@
       const inInput = tag === "input" || tag === "textarea" || tag === "select";
 
       if (e.key === "Escape") {
+        if (!$("filter-panel").hidden) setFilterPanelOpen(false);
         if ($("settings-modal").classList.contains("open")) closeSettings();
         return;
       }
@@ -1270,6 +1313,7 @@
 
   async function init() {
     wireEvents();
+    updateFilterIndicator();
     try {
       state.settings = await api("/api/settings");
       await refreshStats();
