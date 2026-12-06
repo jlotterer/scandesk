@@ -55,6 +55,13 @@
     }).format(num);
   }
 
+  function formatAmountInput(val) {
+    if (val === null || val === undefined || val === "") return "";
+    const num = Number(val);
+    if (!Number.isFinite(num)) return "";
+    return num.toFixed(2);
+  }
+
   function formatRelativeTime(iso) {
     if (!iso) return "";
     const diffSec = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 1000));
@@ -372,21 +379,14 @@
     $("preview-filename").title = scan.current_filename;
 
     const fileUrl = `/api/scans/${scan.id}/file?t=${encodeURIComponent(scan.updated_at || Date.now())}`;
-    const driveLink = $("preview-drive-link");
-    if (scan.drive_web_url) {
-      driveLink.href = scan.drive_web_url;
-      driveLink.style.display = "inline-flex";
-    } else {
-      driveLink.style.display = "none";
-    }
 
-    const frameContent = $("preview-frame-content");
+    const frameWrap = $("preview-frame-wrap");
     if (!scan.drive_file_id) {
-      frameContent.innerHTML = `<div class="empty-state"><h2>No Google Drive file linked</h2></div>`;
+      frameWrap.innerHTML = `<div class="empty-state"><h2>No Google Drive file linked</h2></div>`;
     } else if ((scan.mime_type || "").startsWith("image/")) {
-      frameContent.innerHTML = `<img class="preview-image" src="${fileUrl}" alt="${escapeHtml(scan.current_filename)}" />`;
+      frameWrap.innerHTML = `<img class="preview-image" src="${fileUrl}" alt="${escapeHtml(scan.current_filename)}" />`;
     } else {
-      frameContent.innerHTML = `<iframe class="preview-iframe" src="${fileUrl}#navpanes=0&view=FitH" title="${escapeHtml(scan.current_filename)}"></iframe>`;
+      frameWrap.innerHTML = `<iframe class="preview-iframe" src="${fileUrl}#navpanes=0&view=FitH" title="${escapeHtml(scan.current_filename)}"></iframe>`;
     }
 
     const ocrEl = $("ocr-text-body");
@@ -450,7 +450,7 @@
     $("f-tax-year").value = scan.tax_year ?? "";
     $("f-vendor").value = scan.vendor || "";
     $("f-title").value = scan.title || "";
-    $("f-amount").value = scan.amount !== null && scan.amount !== undefined ? scan.amount : "";
+    $("f-amount").value = formatAmountInput(scan.amount);
     $("f-summary").value = scan.summary || "";
     $("f-notes").value = scan.notes || "";
 
@@ -526,7 +526,7 @@
       document_date: $("f-date").value.trim(),
       vendor: $("f-vendor").value.trim(),
       title: $("f-title").value.trim(),
-      amount: amountRaw === "" ? null : Number(amountRaw),
+      amount: amountRaw === "" ? null : Number(Number(amountRaw).toFixed(2)),
       tax_year: yearRaw === "" ? null : Number.parseInt(yearRaw, 10),
       tags: [...state.tags],
       summary: $("f-summary").value.trim(),
@@ -935,6 +935,13 @@
     });
     form.addEventListener("change", () => {
       state.dirty = true;
+    });
+
+    $("f-amount").addEventListener("blur", (e) => {
+      const formatted = formatAmountInput(e.target.value.trim());
+      if (formatted !== e.target.value) {
+        e.target.value = formatted;
+      }
     });
 
     $("f-folder").addEventListener("change", (e) => {

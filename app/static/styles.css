@@ -831,7 +831,6 @@ a.btn {
 }
 
 .preview-frame-wrap {
-  position: relative;
   flex: 1;
   min-height: 0;
   background: #ffffff;
@@ -841,40 +840,6 @@ a.btn {
   display: flex;
   align-items: center;
   justify-content: center;
-}
-
-.preview-frame-content {
-  width: 100%;
-  height: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.preview-float-open {
-  position: absolute;
-  bottom: 16px;
-  right: 24px;
-  z-index: 5;
-  width: 34px;
-  height: 34px;
-  border-radius: var(--radius-md);
-  background: rgba(255, 255, 255, 0.94);
-  border: 1px solid var(--border-strong);
-  color: var(--ink-secondary);
-  box-shadow: var(--shadow-sm);
-  backdrop-filter: blur(4px);
-}
-
-.preview-float-open svg {
-  width: 18px;
-  height: 18px;
-}
-
-.preview-float-open:hover:not(:disabled) {
-  background: var(--bg-surface);
-  border-color: var(--accent);
-  color: var(--accent);
 }
 
 .preview-iframe {
