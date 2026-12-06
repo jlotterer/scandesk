@@ -1,25 +1,149 @@
-# ScanDesk — ScanSnap iX1500 + Google Drive + Gemini AI
+# ScanDesk
 
-ScanDesk runs in Docker on your home lab (`192.168.1.13`) and connects directly to your **Google Drive** via API — **no Samba shares and no scan files stored on your server**.
+ScanDesk names, files, and indexes your scanned paper for you. It is a self-hosted web app for
+one household that works with a ScanSnap scanner, Google Drive, and Gemini.
 
-Your **ScanSnap iX1500** uploads scans directly to Google Drive via **ScanSnap Cloud**. ScanDesk watches your Google Drive Inbox folder, reads each PDF with **Gemini**, automatically names and moves high-confidence scans into your fixed Google Drive subfolders, holds low-confidence scans in `_NeedsReview`, and gives you a fast web UI at `http://192.168.1.13:8765` to preview, edit metadata, rename, move in Drive, and full-text search all your scans.
+Your scanner uploads PDFs to a Google Drive inbox folder through ScanSnap Cloud. ScanDesk watches
+that folder, reads each document with Gemini, renames it, and moves it into one of your fixed
+Drive folders. Scans it is unsure about wait in `_NeedsReview` until you approve them.
 
----
+Your documents stay in Google Drive. The server keeps only a search index, its settings, and the
+Google sign-in token.
 
-## Fresh Start on `192.168.1.13`
+![ScanDesk main window: scan list, document preview, and filing details](docs/screenshots/main.png)
 
-1. **Unpack & start ScanDesk:**
+## What it does
+
+- **Files scans automatically.** Gemini extracts the date, vendor, title, amount, tax year, tags,
+  and a summary, then picks one of your folders. Scans at or above your confidence threshold are
+  renamed and moved without you.
+- **Holds uncertain scans for review.** Low-confidence and failed scans go to `_NeedsReview` with
+  Gemini's suggestion filled in, so you can check and approve them.
+- **Lets you correct anything.** Preview the PDF or its extracted text, edit the details, rename,
+  move to another folder, re-analyze, or delete to Drive Trash.
+- **Searches everything.** Full-text search covers file names, vendors, tags, notes, and the text
+  of every PDF.
+- **Accepts direct uploads.** You can add a file from the browser without the scanner.
+
+## Requirements
+
+- A machine on your network that runs Docker and Docker Compose
+- A Google account with Google Drive
+- A [Gemini API key](https://aistudio.google.com/apikey)
+- A scanner that uploads to Google Drive. ScanDesk was built for the ScanSnap iX1500 with
+  ScanSnap Cloud, but any source that drops PDFs into a Drive folder works.
+
+## Install
+
+1. Get the code and start the container:
+
    ```bash
+   git clone <repository-url> scandesk
    cd scandesk
    cp .env.example .env
-   nano .env   # add your GEMINI_API_KEY (or set it in the Web UI)
+   nano .env   # add your GEMINI_API_KEY, or set it later in the web UI
    docker compose up -d --build
    ```
-2. **Open `http://192.168.1.13:8765`** in any browser on your LAN.
-3. **Connect Google Drive** (`Settings → Google Drive` tab):
-   - Follow the 4-step Google Cloud Console checklist right inside the modal to create a **Desktop app** OAuth Client ID and download `credentials.json`.
-   - Upload `credentials.json` (or paste Client ID & Secret).
-   - Click **Open Google Sign-In ↗**, sign in & grant Drive access, copy the redirected `http://127.0.0.1:8765/api/drive/callback?code=...` URL from your browser's address bar, and paste it into **Complete Connection**.
-   - Pick your ScanSnap Cloud Inbox folder (e.g., `ScanSnap`) and your Archive folder (e.g., `Scans Archive`) using **Browse Drive Folders**.
-4. **Link ScanSnap iX1500 via ScanSnap Cloud:**
-   - Connect Google Drive in ScanSnap Cloud / ScanSnap Home so your iX1500 touchscreen profile sends searchable PDFs straight into your Google Drive `ScanSnap` folder — no PC required!
+
+2. Open `http://<server-address>:8765` in a browser on your network.
+
+To update later, run `git pull` and then `docker compose up -d --build`.
+
+## Set up
+
+Select the gear icon to open **Settings**. It has four tabs.
+
+### 1. Connect Google Drive
+
+![Settings, Google Drive tab](docs/screenshots/settings-google-drive.png)
+
+1. On the **Google Drive** tab, follow the Google Cloud Console checklist to create a
+   **Desktop app** OAuth client ID and download `credentials.json`.
+2. Upload `credentials.json`, or paste the client ID and secret.
+3. Select **Open Google Sign-In**, sign in, and grant Drive access.
+4. Your browser is sent to an address that starts with
+   `http://127.0.0.1:8765/api/drive/callback?code=`. Copy that address from the address bar and
+   paste it into **Complete Connection**.
+5. Use **Browse Drive Folders** to choose the inbox folder your scanner uploads to (for example,
+   `ScanSnap/Inbox`) and the archive folder ScanDesk files into (for example, `ScanSnap/Archive`).
+
+### 2. Set the Gemini key and filing rules
+
+![Settings, Gemini & Filing tab](docs/screenshots/settings-gemini-filing.png)
+
+On the **Gemini & Filing** tab, set the API key and model, turn automatic filing on or off, and
+set the confidence threshold. Scans below the threshold go to `_NeedsReview`. The filename
+pattern controls how files are named; the default is `{date}_{vendor}_{title}`.
+
+### 3. Define your folders
+
+![Settings, Fixed Folders tab](docs/screenshots/settings-fixed-folders.png)
+
+On the **Fixed Folders** tab, list the folders Gemini may file into. Gemini chooses only from
+this list. A clear description for each folder helps it file tricky documents correctly.
+ScanDesk creates these folders, and `_NeedsReview`, inside your archive folder.
+
+### 4. Point the scanner at the inbox
+
+![Settings, ScanSnap Cloud Guide tab](docs/screenshots/settings-scansnap-guide.png)
+
+In ScanSnap Home or the ScanSnap Cloud mobile app, connect Google Drive as a cloud service. Then
+create a scanner profile that saves searchable PDFs to your inbox folder. After that, scanning
+needs no computer: select the profile on the scanner, and the file appears in ScanDesk within
+seconds.
+
+## Things to know
+
+- **Re-analyzing a filed scan does not move it.** The file keeps its folder and name. If the new
+  analysis suggests a different folder, the filing panel shows the suggestion with an **Apply**
+  button. The file moves only when you save.
+- **Renaming, moving, and approving need Google Drive.** If Drive is disconnected, ScanDesk
+  refuses these changes instead of updating its index alone. You can still edit notes, tags, and
+  other details.
+- **Delete removes the record only after the file reaches Drive Trash.** If Drive is
+  disconnected or the trash request fails, the scan stays in ScanDesk so you can try again. If the
+  file is already gone from Drive, the record is removed.
+- **There is no sign-in yet.** Anyone who can reach the port can use the app. Run it on a
+  trusted home network and do not expose it to the internet.
+
+## Configuration
+
+Settings in `.env`:
+
+| Variable | Default | Purpose |
+|----------|---------|---------|
+| `GEMINI_API_KEY` | none | Gemini API key. You can set it in the web UI instead. |
+| `SCANDESK_PORT` | `8765` | Port for the web UI. |
+| `PUID`, `PGID` | `1000` | Linux user and group that own `./data`. Check yours with `id`. |
+| `SCANDESK_GEMINI_MODEL` | `gemini-2.5-flash` | Gemini model. |
+| `SCANDESK_POLL_SECONDS` | `15` | How often ScanDesk checks the inbox. |
+| `TZ` | `America/Los_Angeles` | Time zone. |
+
+The `./data` folder holds the search index (`scandesk.db`), `config.json`, and the Google sign-in
+token. Back it up, and keep it private: it contains your API key and Drive access.
+
+## Development
+
+The tests run offline against an in-memory stand-in for Google Drive. They need no Google
+account and no Gemini key.
+
+```bash
+pip install -r requirements-dev.txt
+python -m pytest -q
+```
+
+The project is specified with [Spec Kit](https://github.com/github/spec-kit):
+
+- [.specify/memory/constitution.md](.specify/memory/constitution.md): the rules every change
+  follows
+- [specs/001-scandesk-baseline](specs/001-scandesk-baseline/): how the app works today, including
+  the HTTP API and data model
+- [specs/002-close-baseline-gaps](specs/002-close-baseline-gaps/): fixes in progress
+- [specs/003-provider-interfaces](specs/003-provider-interfaces/): draft plan for putting storage
+  and AI providers behind interfaces, so others can be added later
+
+## License
+
+Copyright 2026 Jeffrey Lotterer.
+
+Licensed under the [Apache License, Version 2.0](LICENSE).

@@ -10,3 +10,7 @@ scans/
 *.zip
 .DS_Store
 Thumbs.db
+
+# Working notes; only the README screenshots are published
+docs/*
+!docs/screenshots/
