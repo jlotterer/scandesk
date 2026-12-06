@@ -426,22 +426,7 @@
     $("inspector-empty").style.display = "none";
     $("inspector-form").style.display = "flex";
 
-    const callout = $("status-callout");
     const confPct = Math.round((scan.confidence || 0) * 100);
-    if (scan.status === "needs_review") {
-      callout.hidden = false;
-      callout.className = "status-callout needs_review";
-      callout.innerHTML = `
-        <div>
-          <strong>Held in Drive _NeedsReview ${confPct > 0 ? `(${confPct}% AI confidence)` : ""}</strong>
-          ${escapeHtml(scan.ai_reasoning || "Verify the folder and filename below, then click Approve & File.")}
-        </div>
-      `;
-    } else {
-      callout.hidden = true;
-      callout.className = "status-callout";
-      callout.innerHTML = "";
-    }
 
     const folders = state.stats.configured_folders || [];
     const folderSel = $("f-folder");

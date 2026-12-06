@@ -218,16 +218,16 @@
 
       <!-- Pane 3: Metadata, Rename & Refile Inspector -->
       <aside class="pane-inspector" aria-label="Document metadata and filing">
+        <div class="pane-inspector-header">
+          <span class="pane-inspector-title">Filing &amp; Metadata</span>
+        </div>
+
         <div id="inspector-empty" class="empty-state">
           <p>Choose any scan on the left to inspect its AI metadata, edit its filename, or move it to another Google Drive folder.</p>
         </div>
 
         <form id="inspector-form" style="display: none; flex-direction: column; flex: 1; min-height: 0;">
           <div class="inspector-body">
-            <div id="status-callout" class="status-callout" hidden></div>
-
-            <div class="form-section-label form-section-label--first">Google Drive Filing &amp; Filename</div>
-
             <div class="field">
               <label for="f-folder">Destination Subfolder</label>
               <select id="f-folder" class="select"></select>
