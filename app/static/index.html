@@ -51,6 +51,18 @@
       </div>
 
       <div class="topbar-actions">
+        <div id="status-filter-tabs" class="status-tabs" role="tablist" aria-label="Filter by scan status">
+          <button id="tab-all" class="status-tab active" type="button" data-status="all" role="tab" aria-selected="true">
+            All Scans <span id="count-all" class="tab-count">0</span>
+          </button>
+          <button id="tab-review" class="status-tab" type="button" data-status="needs_review" role="tab" aria-selected="false">
+            Needs Review <span id="count-review" class="tab-count amber">0</span>
+          </button>
+          <button id="tab-filed" class="status-tab" type="button" data-status="filed" role="tab" aria-selected="false">
+            Filed <span id="count-filed" class="tab-count">0</span>
+          </button>
+        </div>
+
         <button id="watcher-pill" class="btn btn-icon sync-btn problem" type="button" title="Google Drive not connected — click to connect" aria-label="Google Drive sync status">
           <!-- Sync OK icon -->
           <svg id="sync-icon-ok" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:none;">
@@ -93,75 +105,62 @@
       <button id="setup-banner-btn" class="btn btn-sm" type="button">Configure</button>
     </div>
 
-    <!-- Filter Sub-Bar -->
-    <nav class="filterbar" aria-label="Scan filters">
-      <div class="status-tabs" role="tablist">
-        <button id="tab-all" class="status-tab active" type="button" data-status="all" role="tab" aria-selected="true">
-          All Scans <span id="count-all" class="tab-count">0</span>
-        </button>
-        <button id="tab-review" class="status-tab" type="button" data-status="needs_review" role="tab" aria-selected="false">
-          Needs Review <span id="count-review" class="tab-count amber">0</span>
-        </button>
-        <button id="tab-filed" class="status-tab" type="button" data-status="filed" role="tab" aria-selected="false">
-          Filed <span id="count-filed" class="tab-count">0</span>
-        </button>
-      </div>
-
-      <div class="filter-menu-wrap" id="filter-menu-wrap">
-        <button
-          id="filter-toggle-btn"
-          class="btn btn-sm btn-icon filter-trigger"
-          type="button"
-          title="Filter &amp; sort scans"
-          aria-label="Filter and sort scans"
-          aria-expanded="false"
-          aria-controls="filter-panel"
-        >
-          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-            <path fill-rule="evenodd" d="M7 6h10l-5.01 6.3L7 6zm-2.75-.39C6.27 8.2 10 13 10 13v6c0 .55.45 1 1 1h2c.55 0 1-.45 1-1v-6s3.72-4.8 5.74-7.39C20.25 4.95 19.78 4 18.95 4H5.04c-.83 0-1.3.95-.79 1.61z" />
-          </svg>
-          <span id="filter-active-badge" class="filter-badge" hidden></span>
-        </button>
-
-        <div id="filter-panel" class="filter-panel" role="region" aria-label="Filter and sort options" hidden>
-          <div class="filter-panel-header">
-            <span class="filter-panel-title">Filter &amp; Sort</span>
-            <button id="filter-reset-btn" class="link-action" type="button" hidden>Reset</button>
-          </div>
-
-          <div class="field">
-            <label for="filter-folder">Folder</label>
-            <select id="filter-folder" class="select" aria-label="Filter by folder">
-              <option value="all">All Folders</option>
-            </select>
-          </div>
-
-          <div class="field">
-            <label for="filter-year">Tax Year</label>
-            <select id="filter-year" class="select" aria-label="Filter by tax year">
-              <option value="">All Tax Years</option>
-            </select>
-          </div>
-
-          <div class="field filter-panel-last-field">
-            <label for="filter-sort">Sort By</label>
-            <select id="filter-sort" class="select" aria-label="Sort scans">
-              <option value="scanned_desc">Last Scanned (Newest)</option>
-              <option value="doc_date_desc">Document Date (Newest)</option>
-              <option value="doc_date_asc">Document Date (Oldest)</option>
-              <option value="amount_desc">Amount (Highest)</option>
-              <option value="vendor_asc">Vendor (A–Z)</option>
-              <option value="confidence_asc">Confidence (Lowest First)</option>
-            </select>
-          </div>
-        </div>
-      </div>
-    </nav>
-
     <!-- Main 3-Pane Workspace -->
     <main class="workspace">
       <!-- Pane 1: Recent Scans List -->
       <section class="pane-list" aria-label="Scanned documents list">
+        <div class="pane-list-header">
+          <span class="pane-list-title">Scans</span>
+          <div class="filter-menu-wrap" id="filter-menu-wrap">
+            <button
+              id="filter-toggle-btn"
+              class="btn btn-sm btn-icon filter-trigger"
+              type="button"
+              title="Filter &amp; sort scans"
+              aria-label="Filter and sort scans"
+              aria-expanded="false"
+              aria-controls="filter-panel"
+            >
+              <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <path fill-rule="evenodd" d="M7 6h10l-5.01 6.3L7 6zm-2.75-.39C6.27 8.2 10 13 10 13v6c0 .55.45 1 1 1h2c.55 0 1-.45 1-1v-6s3.72-4.8 5.74-7.39C20.25 4.95 19.78 4 18.95 4H5.04c-.83 0-1.3.95-.79 1.61z" />
+              </svg>
+              <span id="filter-active-badge" class="filter-badge" hidden></span>
+            </button>
+
+            <div id="filter-panel" class="filter-panel" role="region" aria-label="Filter and sort options" hidden>
+              <div class="filter-panel-header">
+                <span class="filter-panel-title">Filter &amp; Sort</span>
+                <button id="filter-reset-btn" class="link-action" type="button" hidden>Reset</button>
+              </div>
+
+              <div class="field">
+                <label for="filter-folder">Folder</label>
+                <select id="filter-folder" class="select" aria-label="Filter by folder">
+                  <option value="all">All Folders</option>
+                </select>
+              </div>
+
+              <div class="field">
+                <label for="filter-year">Tax Year</label>
+                <select id="filter-year" class="select" aria-label="Filter by tax year">
+                  <option value="">All Tax Years</option>
+                </select>
+              </div>
+
+              <div class="field filter-panel-last-field">
+                <label for="filter-sort">Sort By</label>
+                <select id="filter-sort" class="select" aria-label="Sort scans">
+                  <option value="scanned_desc">Last Scanned (Newest)</option>
+                  <option value="doc_date_desc">Document Date (Newest)</option>
+                  <option value="doc_date_asc">Document Date (Oldest)</option>
+                  <option value="amount_desc">Amount (Highest)</option>
+                  <option value="vendor_asc">Vendor (A–Z)</option>
+                  <option value="confidence_asc">Confidence (Lowest First)</option>
+                </select>
+              </div>
+            </div>
+          </div>
+        </div>
         <div id="scan-list" class="scan-list" role="listbox" aria-label="Scans"></div>
       </section>
 
@@ -172,23 +171,12 @@
             <span id="preview-folder" class="preview-path-folder"></span>
             <span>/</span>
             <span id="preview-filename" class="preview-path-file"></span>
-            <span id="preview-pages" class="preview-meta-pill"></span>
           </div>
           <div class="preview-actions">
             <div class="status-tabs" role="tablist">
               <button id="view-doc-btn" class="status-tab active" type="button">Document</button>
               <button id="view-ocr-btn" class="status-tab" type="button">Extracted Text</button>
             </div>
-            <a id="preview-drive-link" class="btn btn-sm btn-icon btn-ghost" href="#" target="_blank" rel="noopener" title="Open in Google Drive" aria-label="Open in Google Drive">
-              <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                <path d="M19 19H5V5h7V3H5c-1.11 0-2 .9-2 2v14c0 1.1.89 2 2 2h14c1.1 0 2-.9 2-2v-7h-2v7zM14 3v2h3.59l-9.83 9.83 1.41 1.41L19 6.41V10h2V3h-7z" />
-              </svg>
-            </a>
-            <a id="preview-dl-link" class="btn btn-sm btn-icon btn-ghost" href="#" download title="Download" aria-label="Download">
-              <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                <path d="M12 16l-5-5 1.4-1.45 2.6 2.6V4h2v8.15l2.6-2.6L17 11l-5 5zm-6 4c-.55 0-1.02-.2-1.41-.59A1.93 1.93 0 0 1 4 18v-3h2v3h12v-3h2v3c0 .55-.2 1.02-.59 1.41-.39.39-.86.59-1.41.59H6z" />
-              </svg>
-            </a>
           </div>
         </div>
 
@@ -210,7 +198,14 @@
         </div>
 
         <div id="preview-stage" class="preview-stage" style="display: none;">
-          <div id="preview-frame-wrap" class="preview-frame-wrap"></div>
+          <div id="preview-frame-wrap" class="preview-frame-wrap">
+            <div id="preview-frame-content" class="preview-frame-content"></div>
+            <a id="preview-drive-link" class="btn btn-icon preview-float-open" href="#" target="_blank" rel="noopener" title="Open in Google Drive" aria-label="Open in Google Drive" style="display: none;">
+              <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <path d="M19 19H5V5h7V3H5c-1.11 0-2 .9-2 2v14c0 1.1.89 2 2 2h14c1.1 0 2-.9 2-2v-7h-2v7zM14 3v2h3.59l-9.83 9.83 1.41 1.41L19 6.41V10h2V3h-7z" />
+              </svg>
+            </a>
+          </div>
           <div id="ocr-viewer" class="ocr-viewer">
             <div class="ocr-viewer-bar">
               <span>Full-text indexed content (searchable from the top bar)</span>

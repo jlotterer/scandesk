@@ -55,13 +55,6 @@
     }).format(num);
   }
 
-  function formatSize(bytes) {
-    if (!bytes) return "";
-    if (bytes < 1024) return `${bytes} B`;
-    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
-    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-  }
-
   function formatRelativeTime(iso) {
     if (!iso) return "";
     const diffSec = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 1000));
@@ -119,7 +112,7 @@
     }
   }
 
-  async function loadScans({ preserveSelection = true } = {}) {
+  async function loadScans({ preserveSelection = true, autoSelect = true } = {}) {
     const params = new URLSearchParams();
     if (state.filters.q.trim()) params.set("q", state.filters.q.trim());
     if (state.filters.status !== "all") params.set("status", state.filters.status);
@@ -132,6 +125,8 @@
     state.total = data.total || 0;
 
     renderScanList();
+
+    if (!autoSelect) return;
 
     if (preserveSelection && state.selectedId) {
       const stillVisible = state.scans.some((s) => s.id === state.selectedId);
@@ -375,7 +370,6 @@
     $("preview-folder").textContent = folderDisplay;
     $("preview-filename").textContent = scan.current_filename;
     $("preview-filename").title = scan.current_filename;
-    $("preview-pages").textContent = `${scan.page_count || 1}p · ${formatSize(scan.file_size)}`;
 
     const fileUrl = `/api/scans/${scan.id}/file?t=${encodeURIComponent(scan.updated_at || Date.now())}`;
     const driveLink = $("preview-drive-link");
@@ -385,16 +379,14 @@
     } else {
       driveLink.style.display = "none";
     }
-    $("preview-dl-link").href = `${fileUrl}&download=1`;
-    $("preview-dl-link").setAttribute("download", scan.current_filename);
 
-    const frameWrap = $("preview-frame-wrap");
+    const frameContent = $("preview-frame-content");
     if (!scan.drive_file_id) {
-      frameWrap.innerHTML = `<div class="empty-state"><h2>No Google Drive file linked</h2></div>`;
+      frameContent.innerHTML = `<div class="empty-state"><h2>No Google Drive file linked</h2></div>`;
     } else if ((scan.mime_type || "").startsWith("image/")) {
-      frameWrap.innerHTML = `<img class="preview-image" src="${fileUrl}" alt="${escapeHtml(scan.current_filename)}" />`;
+      frameContent.innerHTML = `<img class="preview-image" src="${fileUrl}" alt="${escapeHtml(scan.current_filename)}" />`;
     } else {
-      frameWrap.innerHTML = `<iframe class="preview-iframe" src="${fileUrl}#navpanes=0&view=FitH" title="${escapeHtml(scan.current_filename)}"></iframe>`;
+      frameContent.innerHTML = `<iframe class="preview-iframe" src="${fileUrl}#navpanes=0&view=FitH" title="${escapeHtml(scan.current_filename)}"></iframe>`;
     }
 
     const ocrEl = $("ocr-text-body");
@@ -864,7 +856,7 @@
       clearTimeout(searchTimer);
       searchTimer = setTimeout(() => {
         state.filters.q = searchInput.value;
-        loadScans({ preserveSelection: true });
+        loadScans({ preserveSelection: true, autoSelect: false });
       }, 180);
     });
 
@@ -872,13 +864,13 @@
       searchInput.value = "";
       state.filters.q = "";
       syncSearchChrome();
-      loadScans({ preserveSelection: true });
+      loadScans({ preserveSelection: true, autoSelect: false });
       searchInput.focus();
     });
 
-    document.querySelectorAll(".filterbar .status-tab").forEach((btn) => {
+    document.querySelectorAll("#status-filter-tabs .status-tab").forEach((btn) => {
       btn.addEventListener("click", () => {
-        document.querySelectorAll(".filterbar .status-tab").forEach((b) => {
+        document.querySelectorAll("#status-filter-tabs .status-tab").forEach((b) => {
           b.classList.remove("active");
           b.setAttribute("aria-selected", "false");
         });
