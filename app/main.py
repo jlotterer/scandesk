@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import inspect
 import logging
 import os
@@ -11,7 +12,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from fastapi import FastAPI, File, HTTPException, Query, Request, Response, UploadFile
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -27,6 +28,7 @@ from .database import ScanDatabase
 from .file_ops import SUPPORTED_EXTENSIONS
 from .gdrive_service import GoogleDriveService
 from .processor import ScanProcessor
+from .storage import StorageFileNotFoundError, StorageNotConnectedError
 from .watcher import DriveSyncWatcher
 
 logging.basicConfig(
@@ -81,6 +83,21 @@ if "telemetry" in inspect.signature(FastAPI.__init__).parameters:
 
 app = FastAPI(**_fastapi_kwargs)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+
+# ─── Storage Error Mapping ────────────────────────────────────────────────────
+
+
+@app.exception_handler(StorageNotConnectedError)
+async def storage_not_connected_handler(_request: Request, exc: StorageNotConnectedError):
+    """Storage is not connected: an unmet precondition the user can fix, so 400 not 502."""
+    return JSONResponse(status_code=400, content={"detail": str(exc)})
+
+
+@app.exception_handler(StorageFileNotFoundError)
+async def storage_file_not_found_handler(_request: Request, exc: StorageFileNotFoundError):
+    """The scan's file is no longer in storage."""
+    return JSONResponse(status_code=404, content={"detail": str(exc)})
 
 
 # ─── Request Schemas ──────────────────────────────────────────────────────────
@@ -229,7 +246,7 @@ def drive_oauth_callback(request: Request):
             state.watcher.trigger_now()
         except Exception:
             pass
-        email = status.get("user_email") or "your Google account"
+        email = html.escape(status.get("user_email") or "your Google account")
         return HTMLResponse(
             f"<html><body style='font-family:sans-serif;padding:40px;max-width:520px;margin:auto;'>"
             f"<h2>Google Drive Connected</h2>"
@@ -239,7 +256,7 @@ def drive_oauth_callback(request: Request):
     except Exception as exc:
         return HTMLResponse(
             f"<html><body style='font-family:sans-serif;padding:40px;'>"
-            f"<h2>Connection Error</h2><p>{exc}</p></body></html>",
+            f"<h2>Connection Error</h2><p>{html.escape(str(exc))}</p></body></html>",
             status_code=400,
         )
 
@@ -255,6 +272,8 @@ def list_drive_folders(parent_id: str = Query(default="root")):
         raise HTTPException(status_code=400, detail="Google Drive is not connected yet.")
     try:
         return {"parent_id": parent_id, "folders": state.drive.list_folders(parent_id=parent_id)}
+    except (StorageNotConnectedError, StorageFileNotFoundError):
+        raise
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Failed to list Google Drive folders: {exc}")
 
@@ -266,6 +285,8 @@ def sync_drive_now():
     try:
         processed = state.processor.sync_drive_inbox(skip_very_recent=False)
         return {"processed_count": len(processed), "items": processed}
+    except (StorageNotConnectedError, StorageFileNotFoundError):
+        raise
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Google Drive sync failed: {exc}")
 
@@ -332,6 +353,8 @@ def serve_scan_file(scan_id: int, download: bool = Query(default=False)):
         raise HTTPException(status_code=404, detail="Scan not found")
     try:
         data = state.processor.get_scan_bytes(rec)
+    except StorageNotConnectedError:
+        raise
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     except Exception as exc:
@@ -351,6 +374,8 @@ def update_scan(scan_id: int, payload: ScanUpdatePayload):
     updates = payload.model_dump(exclude_unset=True)
     try:
         updated = state.processor.update_scan_and_file(scan_id, updates, force_approve=False)
+    except (StorageNotConnectedError, StorageFileNotFoundError):
+        raise
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Failed to update scan in Google Drive: {exc}")
     if not updated:
@@ -364,6 +389,8 @@ def approve_scan(scan_id: int, payload: Optional[ScanUpdatePayload] = None):
     updates = payload.model_dump(exclude_unset=True) if payload else {}
     try:
         updated = state.processor.update_scan_and_file(scan_id, updates, force_approve=True)
+    except (StorageNotConnectedError, StorageFileNotFoundError):
+        raise
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Failed to file scan in Google Drive: {exc}")
     if not updated:
@@ -382,6 +409,8 @@ def reanalyze_scan(scan_id: int):
         )
     try:
         updated = state.processor.reanalyze_scan(scan_id)
+    except StorageNotConnectedError:
+        raise
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     except Exception as exc:
@@ -394,7 +423,15 @@ def reanalyze_scan(scan_id: int):
 
 @app.delete("/api/scans/{scan_id}")
 def delete_scan(scan_id: int, trash_in_drive: bool = Query(default=True)):
-    ok = state.processor.delete_scan(scan_id, trash_in_drive=trash_in_drive)
+    try:
+        ok = state.processor.delete_scan(scan_id, trash_in_drive=trash_in_drive)
+    except (StorageNotConnectedError, StorageFileNotFoundError):
+        raise
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Could not move the file to Google Drive Trash, so the scan was kept: {exc}",
+        )
     if not ok:
         raise HTTPException(status_code=404, detail="Scan not found")
     return {"deleted": True, "id": scan_id}

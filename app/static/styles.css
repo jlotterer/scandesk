@@ -1081,6 +1081,24 @@ a.btn {
   margin-top: 7px;
 }
 
+.folder-suggestion {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 8px;
+  padding: 7px 10px;
+  border: 1px solid var(--amber-border);
+  border-radius: 6px;
+  background: var(--amber-soft);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.folder-suggestion[hidden] {
+  display: none;
+}
+
 .folder-pill {
   padding: 3px 8px;
   border-radius: 4px;

@@ -441,6 +441,7 @@
     }
     folderSel.value = scan.folder || (folders[0] ? folders[0].name : "");
     renderQuickFolderPills(folderSel.value);
+    renderFolderSuggestion();
 
     const { stem, ext } = splitFilename(scan.current_filename || "scan.pdf");
     $("f-filename").value = stem;
@@ -472,6 +473,21 @@
     }
 
     state.dirty = false;
+  }
+
+  // A filed scan keeps its folder when it is re-analyzed. If the new analysis
+  // points somewhere else, offer it; the file moves only when the user saves.
+  function renderFolderSuggestion() {
+    const scan = state.selectedScan;
+    const folderSel = $("f-folder");
+    const suggested = scan && scan.status === "filed" ? scan.suggested_folder : "";
+    const offer =
+      Boolean(suggested) &&
+      suggested !== scan.folder &&
+      suggested !== folderSel.value &&
+      Array.from(folderSel.options).some((o) => o.value === suggested);
+    $("folder-suggestion-name").textContent = offer ? suggested : "";
+    $("folder-suggestion").hidden = !offer;
   }
 
   function renderQuickFolderPills(activeFolder) {
@@ -946,12 +962,22 @@
 
     $("f-folder").addEventListener("change", (e) => {
       renderQuickFolderPills(e.target.value);
+      renderFolderSuggestion();
     });
     $("folder-quick-pills").addEventListener("click", (e) => {
       const pill = e.target.closest(".folder-pill");
       if (!pill) return;
       $("f-folder").value = pill.dataset.folder;
       renderQuickFolderPills(pill.dataset.folder);
+      renderFolderSuggestion();
+      state.dirty = true;
+    });
+    $("folder-suggestion-apply").addEventListener("click", () => {
+      const suggested = state.selectedScan?.suggested_folder;
+      if (!suggested) return;
+      $("f-folder").value = suggested;
+      renderQuickFolderPills(suggested);
+      renderFolderSuggestion();
       state.dirty = true;
     });
 

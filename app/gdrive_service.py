@@ -15,10 +15,12 @@ from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
 from google_auth_oauthlib.flow import Flow
 from googleapiclient.discovery import build
+from googleapiclient.errors import HttpError
 from googleapiclient.http import MediaIoBaseDownload, MediaIoBaseUpload
 
 from . import config as cfg_mod
 from .file_ops import SUPPORTED_EXTENSIONS, is_supported_filename_or_mime, sanitize_filename
+from .storage import StorageNotConnectedError
 
 logger = logging.getLogger("scandesk.gdrive")
 
@@ -224,7 +226,9 @@ class GoogleDriveService:
     def _get_service(self):
         creds = self._get_credentials()
         if creds is None:
-            raise RuntimeError("Google Drive is not connected. Open Settings → Google Drive to sign in.")
+            raise StorageNotConnectedError(
+                "Google Drive is not connected. Open Settings → Google Drive to sign in."
+            )
         if self._service is None:
             self._service = build("drive", "v3", credentials=creds, cache_discovery=False)
         return self._service
@@ -466,12 +470,19 @@ class GoogleDriveService:
             return created
 
     def trash_file(self, file_id: str) -> None:
-        """Move a file to Google Drive Trash (recoverable)."""
+        """Move a file to Google Drive Trash (recoverable).
+
+        Returns normally when the file is trashed or no longer exists. Raises on any other
+        failure so the caller keeps tracking a file that is still in the archive.
+        """
         if not file_id:
             return
         with self._lock:
             svc = self._get_service()
             try:
                 svc.files().update(fileId=file_id, body={"trashed": True}).execute()
-            except Exception as exc:
-                logger.warning("Could not trash Google Drive file %s: %s", file_id, exc)
+            except HttpError as exc:
+                if getattr(exc.resp, "status", None) == 404:
+                    logger.info("Google Drive file %s is already gone; nothing to trash", file_id)
+                    return
+                raise

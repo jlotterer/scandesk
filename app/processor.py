@@ -21,6 +21,7 @@ from .file_ops import (
 )
 from .gdrive_service import GoogleDriveService
 from .gemini_service import analyze_document_with_gemini
+from .storage import StorageNotConnectedError
 
 logger = logging.getLogger("scandesk.processor")
 
@@ -421,7 +422,14 @@ class ScanProcessor:
             or new_status != existing["status"]
         )
 
-        if drive_file_id and needs_drive_update and self.drive.is_connected():
+        if drive_file_id and needs_drive_update:
+            # Refuse before writing anything: the index must never say something the stored
+            # file does not match. Metadata-only edits do not reach this branch.
+            if not self.drive.is_connected():
+                raise StorageNotConnectedError(
+                    "Google Drive is not connected, so this scan cannot be renamed, moved, or filed. "
+                    "Reconnect it in Settings → Google Drive and try again."
+                )
             structure = self.drive.ensure_archive_structure(cfg)
             if new_status == "filed":
                 target_folder_id = structure["folder_ids"].get(new_folder) or self.drive.ensure_folder(
@@ -475,7 +483,6 @@ class ScanProcessor:
         updates: Dict[str, Any] = {
             "suggested_folder": info["suggested_folder"],
             "suggested_filename": info["suggested_filename"],
-            "folder": info["suggested_folder"],
             "confidence": info["confidence"],
             "document_date": info["document_date"],
             "vendor": info["vendor"],
@@ -491,18 +498,28 @@ class ScanProcessor:
         }
 
         if existing["status"] == "needs_review":
+            # A scan in review has not been placed yet, so it follows the new suggestion.
+            updates["folder"] = info["suggested_folder"]
             updates["current_filename"] = info["suggested_filename"]
             should_approve = cfg.auto_file_enabled and info["confidence"] >= cfg.confidence_threshold
             return self.update_scan_and_file(scan_id, updates, force_approve=should_approve)
 
+        # A filed scan stays where the user (or an earlier auto-file) put it. Only the
+        # suggestion and metadata are refreshed; `folder` must keep matching storage.
         return self.db.update_scan(scan_id, updates)
 
     def delete_scan(self, scan_id: int, trash_in_drive: bool = True) -> bool:
+        """Trash the stored file, then remove the record.
+
+        The record is removed only once the file is trashed or known to be gone. If storage
+        is disconnected or the trash call fails, the error propagates and the scan stays
+        tracked. `trash_in_drive=False` removes the record without contacting storage.
+        """
         existing = self.db.get_scan(scan_id)
         if not existing:
             return False
         file_id = existing.get("drive_file_id", "")
-        if trash_in_drive and file_id and self.drive.is_connected():
+        if trash_in_drive and file_id:
             self.drive.trash_file(file_id)
         if file_id:
             self._cache_path(file_id).unlink(missing_ok=True)

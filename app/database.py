@@ -118,6 +118,20 @@ END;
 """
 
 
+# Columns added after the first release. Each is added at startup when missing, so an existing
+# database keeps working. Schema changes are additive only: append here, never alter or drop.
+_ADDED_COLUMNS: List[Tuple[str, str]] = [
+    ("drive_file_id", "TEXT NOT NULL DEFAULT ''"),
+    ("drive_folder_id", "TEXT NOT NULL DEFAULT ''"),
+    ("drive_web_url", "TEXT NOT NULL DEFAULT ''"),
+    ("drive_path", "TEXT NOT NULL DEFAULT ''"),
+]
+
+# Extra statements run after the added columns exist (indexes or tables that depend on them).
+# Every statement must be safe to repeat, for example CREATE ... IF NOT EXISTS.
+_EXTRA_DDL: List[str] = []
+
+
 def utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -157,16 +171,13 @@ class ScanDatabase:
     def _init_schema(self) -> None:
         with self._lock, self._connect() as conn:
             conn.executescript(_SCHEMA_SQL)
-            # Safe migration if upgrading from local-disk v1 schema
+            # Additive migration for databases created by an earlier version
             cols = {r["name"] for r in conn.execute("PRAGMA table_info(scans)").fetchall()}
-            for col_name, col_def in (
-                ("drive_file_id", "TEXT NOT NULL DEFAULT ''"),
-                ("drive_folder_id", "TEXT NOT NULL DEFAULT ''"),
-                ("drive_web_url", "TEXT NOT NULL DEFAULT ''"),
-                ("drive_path", "TEXT NOT NULL DEFAULT ''"),
-            ):
+            for col_name, col_def in _ADDED_COLUMNS:
                 if col_name not in cols:
                     conn.execute(f"ALTER TABLE scans ADD COLUMN {col_name} {col_def}")
+            for statement in _EXTRA_DDL:
+                conn.execute(statement)
 
     def find_by_drive_file_id(self, drive_file_id: str) -> Optional[Dict[str, Any]]:
         if not drive_file_id:
