@@ -188,7 +188,7 @@ document whose first page is the source's.
 - [X] T030 [P] Add a note to the "Gate" section of `specs/002-close-baseline-gaps/tasks.md` carrying R12: when US6 (changes made in storage) is built, a content change or a trashed file that ScanDesk itself caused is not reported as a change observed in storage
 - [X] T031 Run `quickstart.md` steps 1 to 4 and 7, including the "prove a check catches a break" step, and confirm with `tests/test_provider_boundaries.py` that no provider library is imported outside its module
 - [X] T032 Run `quickstart.md` step 5 in a browser against the app, and fix what it shows in `app/static/`
-- [ ] T033 On the server, run `quickstart.md` step 6 against the real Google Drive account: after a merge, the target's earlier version is in "Manage versions" with "Keep forever" set, the source is in Trash, and a link saved before the merge still opens the target. If "Keep forever" is not set, correct `replace_file_content` in `app/gdrive_service.py` before the feature is relied on
+- [X] T033 On the server, run `quickstart.md` step 6 against the real Google Drive account: after a merge, the target's earlier version is in "Manage versions" with "Keep forever" set, the source is in Trash, and a link saved before the merge still opens the target. If "Keep forever" is not set, correct `replace_file_content` in `app/gdrive_service.py` before the feature is relied on
 
 ---
 
