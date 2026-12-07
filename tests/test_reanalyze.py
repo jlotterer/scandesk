@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from conftest import classifier_returns, make_pdf_bytes
+from conftest import classifier_raises, classifier_returns, make_pdf_bytes
 
 from app.classifier import Classification
 
@@ -97,3 +97,65 @@ def test_reanalyze_review_scan_below_threshold_stays_in_review(isolated_drive_ap
     assert updated["status"] == "needs_review"
     assert updated["folder"] == "Medical"
     assert fake_drive.folders[fake_drive.files[file_id]["parent"]]["name"] == "_NeedsReview"
+
+
+# ─── Re-analyzing a review scan replaces everything the AI said about it ──────
+
+
+def _ingest_with_failed_analysis(client, fake_drive, cfg) -> dict:
+    fake_drive.drop_into_inbox(cfg, "scan_002.pdf", make_pdf_bytes(["Harbor Credit Union", "Statement"]))
+    with classifier_raises(RuntimeError("503 UNAVAILABLE. The model is overloaded.")):
+        resp = client.post("/api/drive/sync")
+    scan = resp.json()["items"][0]
+    assert scan["status"] == "needs_review"
+    assert scan["ai_reasoning"] == "AI analysis error: 503 UNAVAILABLE. The model is overloaded."
+    assert scan["error_message"] == "503 UNAVAILABLE. The model is overloaded."
+    return scan
+
+
+def test_reanalyze_after_a_failed_analysis_replaces_the_error_when_it_files(isolated_drive_app):
+    client, fake_drive, cfg = isolated_drive_app
+    scan = _ingest_with_failed_analysis(client, fake_drive, cfg)
+
+    with classifier_returns(_classification("Banking", 0.95)):
+        resp = client.post(f"/api/scans/{scan['id']}/reanalyze")
+
+    assert resp.status_code == 200
+    updated = resp.json()
+    assert updated["status"] == "filed"
+    assert updated["ai_reasoning"] == "Looks like Banking."
+    assert updated["error_message"] == ""
+    assert updated["confidence"] == 0.95
+    assert updated["suggested_folder"] == "Banking"
+    assert updated["suggested_filename"] == "2026-04-02_Harbor-Credit-Union_Statement.pdf"
+    assert client.get(f"/api/scans/{scan['id']}").json()["ai_reasoning"] == "Looks like Banking."
+
+
+def test_reanalyze_after_a_failed_analysis_replaces_the_error_when_it_stays_in_review(isolated_drive_app):
+    client, fake_drive, cfg = isolated_drive_app
+    scan = _ingest_with_failed_analysis(client, fake_drive, cfg)
+
+    with classifier_returns(_classification("Medical", 0.6)):
+        resp = client.post(f"/api/scans/{scan['id']}/reanalyze")
+
+    assert resp.status_code == 200
+    updated = resp.json()
+    assert updated["status"] == "needs_review"
+    assert updated["ai_reasoning"] == "Looks like Medical."
+    assert updated["error_message"] == ""
+    assert updated["confidence"] == 0.6
+    assert updated["suggested_folder"] == "Medical"
+
+
+def test_reanalyze_review_scan_that_cannot_be_moved_keeps_the_old_analysis(isolated_drive_app):
+    """If the file cannot be moved, nothing about the record changes, including the AI fields."""
+    client, fake_drive, cfg = isolated_drive_app
+    scan = _ingest_with_failed_analysis(client, fake_drive, cfg)
+    before = client.get(f"/api/scans/{scan['id']}").json()
+
+    fake_drive.move_file = lambda *_args, **_kw: (_ for _ in ()).throw(RuntimeError("storage is down"))
+    with classifier_returns(_classification("Banking", 0.95)):
+        resp = client.post(f"/api/scans/{scan['id']}/reanalyze")
+
+    assert resp.status_code == 502
+    assert client.get(f"/api/scans/{scan['id']}").json() == before

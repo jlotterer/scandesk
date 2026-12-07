@@ -32,6 +32,17 @@ logger = logging.getLogger("scandesk.processor")
 CACHE_DIR = Path(tempfile.gettempdir()) / "scandesk_preview_cache"
 MAX_CACHE_BYTES = 120 * 1024 * 1024  # 120 MB ephemeral in-container preview cache
 
+# What a fresh AI analysis writes to a scan record, beyond the fields a user can also edit.
+ANALYSIS_FIELDS = (
+    "suggested_folder",
+    "suggested_filename",
+    "confidence",
+    "ai_reasoning",
+    "extracted_text",
+    "page_count",
+    "error_message",
+)
+
 
 class ScanProcessor:
     """Coordinates syncing new scans from the storage inbox and managing files in storage."""
@@ -411,8 +422,14 @@ class ScanProcessor:
         scan_id: int,
         updates: Dict[str, Any],
         force_approve: bool = False,
+        analysis: Optional[Dict[str, Any]] = None,
     ) -> Optional[Dict[str, Any]]:
-        """Update metadata and immediately rename/move the file in storage if changed."""
+        """Update metadata and immediately rename/move the file in storage if changed.
+
+        `analysis` holds the fields a fresh AI analysis produced (suggestion, confidence,
+        reasoning, text). They are saved in the same write as the rest, so a failed move
+        leaves the whole record as it was.
+        """
         existing = self.db.get_scan(scan_id)
         if not existing:
             return None
@@ -481,6 +498,9 @@ class ScanProcessor:
             if key in updates:
                 db_fields[key] = updates[key]
 
+        if analysis:
+            db_fields.update(analysis)
+
         if force_approve:
             db_fields["error_message"] = ""
 
@@ -521,7 +541,13 @@ class ScanProcessor:
             updates["folder"] = info["suggested_folder"]
             updates["current_filename"] = info["suggested_filename"]
             should_approve = cfg.auto_file_enabled and info["confidence"] >= cfg.confidence_threshold
-            return self.update_scan_and_file(scan_id, updates, force_approve=should_approve)
+            # update_scan_and_file saves only the fields a user may edit. What the AI said
+            # (suggestion, confidence, reasoning, text) is passed separately, or the record
+            # would keep the previous analysis, including an earlier error message.
+            analysis = {key: updates[key] for key in ANALYSIS_FIELDS}
+            return self.update_scan_and_file(
+                scan_id, updates, force_approve=should_approve, analysis=analysis
+            )
 
         # A filed scan stays where the user (or an earlier auto-file) put it. Only the
         # suggestion and metadata are refreshed; `folder` must keep matching storage.
