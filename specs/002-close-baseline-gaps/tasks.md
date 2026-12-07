@@ -148,6 +148,16 @@ adjust the paths below if they differ**:
 | `Classifier` protocol and `Classification` model in `app/classifier.py` | US10, US11 |
 | Gemini implementation still in `app/gemini_service.py` | US10, US11 |
 
+**Checked against the 003 plan on 2026-12-05**: all six names above are confirmed. Three
+details differ from the wording of some tasks below (003 research.md, R16):
+
+- The Google class is `GoogleDriveStorage`, and the inbox listing is `list_files(folder_id)`
+  (affects T016, T017).
+- The archive-structure logic is `ScanProcessor.ensure_archive_structure()` in
+  `app/processor.py`, not a storage operation (affects T034).
+- Storage operations return `StoredFile` and `StoredFolder` objects, not dictionaries with
+  Google's key names.
+
 **Rule for Part B**: a task that adds a storage operation adds it to the protocol, the Google
 implementation, the fake, and the contract tests **in that one task** (Principle V).
 

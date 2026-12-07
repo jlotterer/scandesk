@@ -201,7 +201,10 @@ correct.
 
 **No change in behavior**
 
-- **FR-009**: Every behavior described in the baseline specification MUST be unchanged.
+- **FR-009**: Every behavior described in the baseline specification MUST be unchanged, with
+  one accepted exception (decided 2026-12-07): when a scan's file no longer exists in storage,
+  previewing, renaming, moving, approving, or re-analyzing it reports 404 (not found) where the
+  code reported 502. This is the documented error mapping, which the code did not follow.
 - **FR-010**: The HTTP API MUST be unchanged except for the two provider names added to the
   health check and the settings response.
 - **FR-011**: An existing data directory MUST work without any manual step.
@@ -258,7 +261,8 @@ correct.
 
 ### Measurable Outcomes
 
-- **SC-001**: A household upgrading to this version notices no difference of any kind.
+- **SC-001**: A household upgrading to this version notices no difference, apart from the
+  not-found exception in FR-009.
 - **SC-002**: All existing automated tests pass with no assertion changed.
 - **SC-003**: Outside the two provider units, the application contains no use of Google's or
   Gemini's libraries, and an automated check enforces that.
