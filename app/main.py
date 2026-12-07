@@ -12,9 +12,9 @@ import os
 import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
-from fastapi import FastAPI, File, HTTPException, Query, Request, Response, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -28,8 +28,14 @@ from .config import (
     save_config,
 )
 from .database import ScanDatabase
-from .file_ops import SUPPORTED_EXTENSIONS
-from .processor import ScanProcessor
+from .file_ops import SUPPORTED_EXTENSIONS, PdfUnreadableError
+from .processor import (
+    CombineInProgressError,
+    CombineRefusedError,
+    CombineStorageError,
+    ScanNotFoundError,
+    ScanProcessor,
+)
 from .providers import build_classifier, build_connection_router, build_storage
 from .storage import StorageFileNotFoundError, StorageNotConnectedError
 from .watcher import DriveSyncWatcher
@@ -105,6 +111,38 @@ async def storage_file_not_found_handler(_request: Request, exc: StorageFileNotF
     return JSONResponse(status_code=404, content={"detail": str(exc)})
 
 
+# ─── Adding-Pages Error Mapping ───────────────────────────────────────────────
+
+
+@app.exception_handler(CombineRefusedError)
+async def combine_refused_handler(_request: Request, exc: CombineRefusedError):
+    """The documents cannot be combined (same scan, or not a PDF); the user can fix this."""
+    return JSONResponse(status_code=400, content={"detail": str(exc)})
+
+
+@app.exception_handler(PdfUnreadableError)
+async def pdf_unreadable_handler(_request: Request, exc: PdfUnreadableError):
+    """A document could not be read as a PDF."""
+    return JSONResponse(status_code=400, content={"detail": str(exc)})
+
+
+@app.exception_handler(CombineInProgressError)
+async def combine_in_progress_handler(_request: Request, exc: CombineInProgressError):
+    """Another merge or add involving the same scan is running."""
+    return JSONResponse(status_code=409, content={"detail": str(exc)})
+
+
+@app.exception_handler(CombineStorageError)
+async def combine_storage_handler(_request: Request, exc: CombineStorageError):
+    """Storage failed before anything was changed."""
+    return JSONResponse(status_code=502, content={"detail": str(exc)})
+
+
+@app.exception_handler(ScanNotFoundError)
+async def scan_not_found_handler(_request: Request, exc: ScanNotFoundError):
+    return JSONResponse(status_code=404, content={"detail": str(exc)})
+
+
 # ─── Request Schemas ──────────────────────────────────────────────────────────
 
 
@@ -120,6 +158,14 @@ class ScanUpdatePayload(BaseModel):
     tags: Optional[List[str]] = None
     summary: Optional[str] = None
     notes: Optional[str] = None
+
+
+Position = Literal["end", "start"]
+
+
+class MergePayload(BaseModel):
+    target_id: int
+    position: Position = "end"
 
 
 class SettingsUpdatePayload(BaseModel):
@@ -377,6 +423,38 @@ def delete_scan(scan_id: int, trash_in_drive: bool = Query(default=True)):
     if not ok:
         raise HTTPException(status_code=404, detail="Scan not found")
     return {"deleted": True, "id": scan_id}
+
+
+def _with_availability(result: Dict[str, Any]) -> Dict[str, Any]:
+    target = result["target"]
+    target["file_available"] = bool(target.get("drive_file_id")) and state.storage.is_connected()
+    return result
+
+
+@app.post("/api/scans/{scan_id}/merge")
+def merge_scan(scan_id: int, payload: MergePayload):
+    """Add this scan's pages to another scan, then remove this scan."""
+    return _with_availability(
+        state.processor.merge_scans(scan_id, payload.target_id, payload.position)
+    )
+
+
+@app.post("/api/scans/{scan_id}/pages")
+async def add_pages_to_scan(
+    scan_id: int,
+    file: UploadFile = File(...),
+    position: Position = Form("end"),
+):
+    """Add the pages of an uploaded PDF to this scan. The upload does not become a scan."""
+    if Path(file.filename or "").suffix.lower() != ".pdf":
+        raise HTTPException(
+            status_code=400,
+            detail="Only PDFs can be combined. The uploaded file is not a PDF.",
+        )
+    data = await file.read()
+    if not data:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+    return _with_availability(state.processor.add_pages(scan_id, data, position))
 
 
 @app.post("/api/scans/upload")

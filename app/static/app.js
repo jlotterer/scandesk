@@ -78,7 +78,7 @@
     return { stem: name.slice(0, idx), ext: name.slice(idx) };
   }
 
-  function toast(message, type = "info") {
+  function toast(message, type = "info", duration = 3400) {
     const stack = $("toast-stack");
     const el = document.createElement("div");
     el.className = `toast ${type}`;
@@ -88,7 +88,7 @@
       el.style.opacity = "0";
       el.style.transition = "opacity 200ms ease";
       setTimeout(() => el.remove(), 220);
-    }, 3400);
+    }, duration);
   }
 
   async function api(url, options = {}) {
@@ -461,6 +461,7 @@
     $("ai-confidence-text").textContent = confPct > 0 ? `${confPct}% confidence` : "Not analyzed";
     $("ai-reasoning-text").textContent = scan.ai_reasoning || scan.error_message || "No AI notes recorded.";
     $("ai-disk-path").textContent = scan.drive_path || "";
+    renderPagesActions(scan);
 
     const primaryBtn = $("primary-save-btn");
     const secondaryBtn = $("secondary-save-btn");
@@ -799,6 +800,266 @@
     }
   }
 
+  // ─── Adding Pages: Merge Into Another Scan, Add Pages From a File ───────────
+
+  const PDF_MIME = "application/pdf";
+  const combine = { target: null, searchTimer: null, searchSeq: 0, busy: false };
+
+  function isPdfScan(scan) {
+    return Boolean(scan && scan.drive_file_id) && (scan.mime_type || PDF_MIME) === PDF_MIME;
+  }
+
+  function pagesLabel(count) {
+    const n = Number(count) || 0;
+    return `${n} page${n === 1 ? "" : "s"}`;
+  }
+
+  function renderPagesActions(scan) {
+    $("pages-actions").hidden = !isPdfScan(scan);
+    $("pages-count-text").textContent = pagesLabel(scan.page_count);
+  }
+
+  function chosenPosition(name) {
+    const picked = document.querySelector(`input[name="${name}"]:checked`);
+    return picked ? picked.value : "end";
+  }
+
+  function resetPosition(name) {
+    document.querySelectorAll(`input[name="${name}"]`).forEach((radio) => {
+      radio.checked = radio.value === "end";
+    });
+  }
+
+  function showCombineError(id, message) {
+    $(id).textContent = message || "";
+    $(id).hidden = !message;
+  }
+
+  function canStartCombining() {
+    if (!isPdfScan(state.selectedScan)) return false;
+    if (state.dirty) {
+      toast("Save your edits to this scan before adding pages.", "error");
+      return false;
+    }
+    return true;
+  }
+
+  function versionNote(kept) {
+    return kept
+      ? "The earlier version is kept in Google Drive's version history."
+      : "The earlier version was not kept.";
+  }
+
+  async function showCombinedScan(target) {
+    state.dirty = false;
+    state.selectedId = target.id;
+    state.selectedScan = target;
+    renderPreview(target);
+    renderInspector(target);
+    await refreshStats();
+    await loadScans({ preserveSelection: true });
+    highlightSelectedCard();
+  }
+
+  // Merge into…
+
+  function openMergeDialog() {
+    if (!canStartCombining()) return;
+    combine.target = null;
+    $("merge-source-name").textContent = state.selectedScan.current_filename;
+    $("merge-search").value = "";
+    resetPosition("merge-position");
+    showCombineError("merge-error", "");
+    renderMergeSummary();
+    $("merge-modal").classList.add("open");
+    $("merge-search").focus();
+    searchMergeTargets();
+  }
+
+  function closeMergeDialog() {
+    if (combine.busy) return;
+    $("merge-modal").classList.remove("open");
+  }
+
+  async function searchMergeTargets() {
+    const source = state.selectedScan;
+    if (!source) return;
+    const seq = ++combine.searchSeq;
+    const params = new URLSearchParams({ limit: "50", sort: "scanned_desc" });
+    const q = $("merge-search").value.trim();
+    if (q) params.set("q", q);
+    const box = $("merge-results");
+    try {
+      const data = await api(`/api/scans?${params.toString()}`);
+      if (seq !== combine.searchSeq) return; // a newer search has replaced this one
+      const candidates = (data.items || []).filter((s) => s.id !== source.id && isPdfScan(s));
+      if (candidates.length === 0) {
+        box.innerHTML = `<div class="merge-results-note">${
+          q ? "No other PDF scans match." : "There are no other PDF scans to merge into."
+        }</div>`;
+        return;
+      }
+      box.innerHTML = candidates
+        .map((s) => {
+          const where = s.status === "filed" ? s.folder : `Review → ${s.folder}`;
+          const meta = [where, pagesLabel(s.page_count), s.document_date].filter(Boolean).join(" · ");
+          const selected = combine.target && combine.target.id === s.id;
+          return `
+            <button type="button" class="merge-result ${selected ? "selected" : ""}" role="option"
+              aria-selected="${selected ? "true" : "false"}" data-id="${s.id}">
+              <span class="merge-result-name">${escapeHtml(s.current_filename)}</span>
+              <span class="merge-result-meta">${escapeHtml(meta)}</span>
+            </button>`;
+        })
+        .join("");
+      box.querySelectorAll(".merge-result").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          combine.target = candidates.find((s) => s.id === Number(btn.dataset.id)) || null;
+          box.querySelectorAll(".merge-result").forEach((other) => {
+            const on = other === btn;
+            other.classList.toggle("selected", on);
+            other.setAttribute("aria-selected", on ? "true" : "false");
+          });
+          showCombineError("merge-error", "");
+          renderMergeSummary();
+        });
+      });
+    } catch (err) {
+      if (seq !== combine.searchSeq) return;
+      box.innerHTML = `<div class="merge-results-note">${escapeHtml(err.message)}</div>`;
+    }
+  }
+
+  function renderMergeSummary() {
+    const source = state.selectedScan;
+    const target = combine.target;
+    $("merge-submit-btn").disabled = !target || combine.busy;
+    $("merge-summary").hidden = !target;
+    if (!source || !target) return;
+    const where = chosenPosition("merge-position") === "start" ? "at the beginning of" : "at the end of";
+    $("merge-summary").textContent =
+      `The ${pagesLabel(source.page_count)} of "${source.current_filename}" will be added ${where} ` +
+      `"${target.current_filename}". "${source.current_filename}" will stop being a separate scan, ` +
+      `and its file will be moved to Google Drive Trash.`;
+  }
+
+  async function submitMerge() {
+    const source = state.selectedScan;
+    const target = combine.target;
+    if (!source || !target || combine.busy) return;
+    const btn = $("merge-submit-btn");
+    combine.busy = true;
+    btn.disabled = true;
+    btn.textContent = "Merging…";
+    showCombineError("merge-error", "");
+    try {
+      const result = await api(`/api/scans/${source.id}/merge`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ target_id: target.id, position: chosenPosition("merge-position") }),
+      });
+      combine.busy = false;
+      closeMergeDialog();
+      await showCombinedScan(result.target);
+      toast(
+        `Merged into "${result.target.current_filename}". ${versionNote(result.previous_version_kept)}`,
+        "success",
+        7000
+      );
+      if (result.warning) toast(result.warning, "error", 20000);
+    } catch (err) {
+      showCombineError("merge-error", err.message);
+    } finally {
+      combine.busy = false;
+      btn.textContent = "Merge";
+      btn.disabled = !combine.target;
+    }
+  }
+
+  // Add pages
+
+  function openAddPagesDialog() {
+    if (!canStartCombining()) return;
+    $("add-pages-target-name").textContent = state.selectedScan.current_filename;
+    $("add-pages-file").value = "";
+    $("add-pages-submit-btn").disabled = true;
+    resetPosition("add-pages-position");
+    showCombineError("add-pages-error", "");
+    $("add-pages-modal").classList.add("open");
+    $("add-pages-file").focus();
+  }
+
+  function closeAddPagesDialog() {
+    if (combine.busy) return;
+    $("add-pages-modal").classList.remove("open");
+  }
+
+  async function submitAddPages() {
+    const target = state.selectedScan;
+    const file = $("add-pages-file").files[0];
+    if (!target || !file || combine.busy) return;
+    const btn = $("add-pages-submit-btn");
+    const form = new FormData();
+    form.append("file", file);
+    form.append("position", chosenPosition("add-pages-position"));
+    combine.busy = true;
+    btn.disabled = true;
+    btn.textContent = "Adding…";
+    showCombineError("add-pages-error", "");
+    try {
+      const result = await api(`/api/scans/${target.id}/pages`, { method: "POST", body: form });
+      combine.busy = false;
+      closeAddPagesDialog();
+      await showCombinedScan(result.target);
+      toast(
+        `Added the pages of "${file.name}". ${versionNote(result.previous_version_kept)}`,
+        "success",
+        7000
+      );
+    } catch (err) {
+      showCombineError("add-pages-error", err.message);
+    } finally {
+      combine.busy = false;
+      btn.textContent = "Add pages";
+      btn.disabled = !$("add-pages-file").files[0];
+    }
+  }
+
+  function bindCombineEvents() {
+    $("merge-btn").addEventListener("click", openMergeDialog);
+    $("merge-close-btn").addEventListener("click", closeMergeDialog);
+    $("merge-cancel-btn").addEventListener("click", closeMergeDialog);
+    $("merge-modal").addEventListener("click", (e) => {
+      if (e.target === $("merge-modal")) closeMergeDialog();
+    });
+    $("merge-search").addEventListener("input", () => {
+      clearTimeout(combine.searchTimer);
+      combine.searchTimer = setTimeout(searchMergeTargets, 200);
+    });
+    document.querySelectorAll('input[name="merge-position"]').forEach((radio) => {
+      radio.addEventListener("change", renderMergeSummary);
+    });
+    $("merge-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      submitMerge();
+    });
+
+    $("add-pages-btn").addEventListener("click", openAddPagesDialog);
+    $("add-pages-close-btn").addEventListener("click", closeAddPagesDialog);
+    $("add-pages-cancel-btn").addEventListener("click", closeAddPagesDialog);
+    $("add-pages-modal").addEventListener("click", (e) => {
+      if (e.target === $("add-pages-modal")) closeAddPagesDialog();
+    });
+    $("add-pages-file").addEventListener("change", () => {
+      $("add-pages-submit-btn").disabled = !$("add-pages-file").files[0];
+      showCombineError("add-pages-error", "");
+    });
+    $("add-pages-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      submitAddPages();
+    });
+  }
+
   // ─── File Upload & Drag-and-Drop ────────────────────────────────────────────
 
   async function uploadFiles(fileList) {
@@ -1065,6 +1326,8 @@
       }
     });
 
+    bindCombineEvents();
+
     $("delete-btn").addEventListener("click", async () => {
       if (!state.selectedScan) return;
       const name = state.selectedScan.current_filename;
@@ -1289,11 +1552,13 @@
       if (e.key === "Escape") {
         if (!$("filter-panel").hidden) setFilterPanelOpen(false);
         if ($("settings-modal").classList.contains("open")) closeSettings();
+        closeMergeDialog();
+        closeAddPagesDialog();
         return;
       }
 
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
-        if (state.selectedScan && !$("settings-modal").classList.contains("open")) {
+        if (state.selectedScan && !document.querySelector(".modal-backdrop.open")) {
           e.preventDefault();
           saveScan({ approve: state.selectedScan.status === "needs_review" });
         }

@@ -158,6 +158,12 @@ details differ from the wording of some tasks below (003 research.md, R16):
 - Storage operations return `StoredFile` and `StoredFolder` objects, not dictionaries with
   Google's key names.
 
+**Added by feature 004-append-pages on 2026-12-07** (004 research.md, R12): ScanDesk now
+changes a stored file's content itself (merge, add pages) and trashes the merged source. When
+US6 (changes made in storage) is built, a content change or a trashed file that ScanDesk
+itself caused must not be reported as a change observed in storage. After either action the
+record's `file_hash` and `file_size` match the stored file, so compare against those.
+
 **Checked against the implemented code on 2026-12-07** (003 tasks T033): feature 003 is
 complete and all of the above holds. Three more details for Part B:
 

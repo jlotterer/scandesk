@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 import tempfile
 import threading
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -17,15 +18,24 @@ from .classifier import ClassificationRequest, Classifier, normalize_classificat
 from .config import AppConfig, sanitize_folder_name
 from .database import ScanDatabase
 from .file_ops import (
+    PdfUnreadableError,
     build_filename_from_metadata,
+    combine_pdf_pages,
     compute_sha256_bytes,
     ext_for_mime,
     extract_pdf_info_bytes,
     guess_mime_type,
     is_supported_filename_or_mime,
+    page_order,
+    read_pdf,
     sanitize_filename,
 )
-from .storage import StorageNotConnectedError, StorageProvider, StoredFile
+from .storage import (
+    StorageFileNotFoundError,
+    StorageNotConnectedError,
+    StorageProvider,
+    StoredFile,
+)
 
 logger = logging.getLogger("scandesk.processor")
 
@@ -42,6 +52,35 @@ ANALYSIS_FIELDS = (
     "page_count",
     "error_message",
 )
+
+
+PDF_MIME = "application/pdf"
+
+# The user's names for the documents involved in adding pages, used in messages.
+LABEL_TARGET = "The scan you are adding to"
+LABEL_SOURCE = "The scan you are merging"
+LABEL_UPLOAD = "The uploaded file"
+
+
+class ScanNotFoundError(LookupError):
+    """A scan named in a request is not in the index."""
+
+
+class CombineRefusedError(ValueError):
+    """Adding pages is not allowed for these documents. Nothing was changed."""
+
+
+class CombineInProgressError(RuntimeError):
+    """Another merge or add involving the same scan is running."""
+
+
+class CombineStorageError(RuntimeError):
+    """Storage failed before the target's content was replaced. Nothing was changed."""
+
+
+def _join_blocks(*blocks: str) -> str:
+    """Join pieces of text with a blank line, leaving out empty ones."""
+    return "\n\n".join(block.strip() for block in blocks if block and block.strip())
 
 
 class ScanProcessor:
@@ -552,6 +591,166 @@ class ScanProcessor:
         # A filed scan stays where the user (or an earlier auto-file) put it. Only the
         # suggestion and metadata are refreshed; `folder` must keep matching storage.
         return self.db.update_scan(scan_id, updates)
+
+    # ─── Adding Pages to a Scan (merge another scan in, or add an uploaded PDF) ─
+
+    @contextmanager
+    def _combining(self, *scan_ids: int):
+        """Hold the scans for one merge or add; a second one involving any of them is refused."""
+        keys = {f"combine:{scan_id}" for scan_id in scan_ids}
+        with self._in_progress_lock:
+            if keys & self._in_progress_ids:
+                raise CombineInProgressError(
+                    "Pages are already being added to one of these scans. Wait for that to finish."
+                )
+            self._in_progress_ids.update(keys)
+        try:
+            yield
+        finally:
+            with self._in_progress_lock:
+                self._in_progress_ids.difference_update(keys)
+
+    def _scan_for_combining(self, scan_id: int, label: str) -> Dict[str, Any]:
+        """Return a scan that can take part in adding pages, or refuse."""
+        scan = self.db.get_scan(scan_id)
+        if not scan:
+            raise ScanNotFoundError("Scan not found")
+        if (scan.get("mime_type") or PDF_MIME) != PDF_MIME:
+            raise CombineRefusedError(f"Only PDFs can be combined. {label} is not a PDF.")
+        if not scan.get("drive_file_id"):
+            raise StorageFileNotFoundError(f"{label} has no file in {self.storage.display_name}.")
+        return scan
+
+    def _require_storage_for_combining(self) -> None:
+        if not self.storage.is_connected():
+            provider = self.storage.display_name
+            raise StorageNotConnectedError(
+                f"{provider} is not connected, so pages cannot be added. "
+                f"Reconnect it in Settings → {provider} and try again."
+            )
+
+    def _fetch_for_combining(self, file_id: str) -> bytes:
+        """Download a file fresh from storage; the preview cache may predate a change made there."""
+        try:
+            return self.storage.download_file(file_id)
+        except (StorageNotConnectedError, StorageFileNotFoundError):
+            raise
+        except Exception as exc:
+            raise CombineStorageError(self._nothing_changed(exc)) from exc
+
+    def _nothing_changed(self, exc: Exception) -> str:
+        return f"Could not add the pages in {self.storage.display_name}, so nothing was changed: {exc}"
+
+    def _append_pages(
+        self,
+        target: Dict[str, Any],
+        added_data: bytes,
+        added_text: str,
+        added_label: str,
+        position: str,
+        extra_fields: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Combine a document into the target's stored file and bring the record up to date.
+
+        Everything up to the content replacement changes nothing. Once storage holds the
+        combined document, the record is updated at once so the index matches storage.
+        """
+        file_id = target["drive_file_id"]
+        target_data = self._fetch_for_combining(file_id)
+        target_pdf = read_pdf(target_data, LABEL_TARGET)
+        added_pdf = read_pdf(added_data, added_label)
+        order = page_order(len(target_pdf.pages), len(added_pdf.pages), position)
+        combined = combine_pdf_pages([target_pdf, added_pdf], order)
+
+        try:
+            self.storage.replace_file_content(file_id, combined, PDF_MIME)
+        except (StorageNotConnectedError, StorageFileNotFoundError):
+            raise
+        except Exception as exc:
+            raise CombineStorageError(self._nothing_changed(exc)) from exc
+
+        target_text = target.get("extracted_text") or ""
+        texts = (added_text, target_text) if position == "start" else (target_text, added_text)
+        fields: Dict[str, Any] = {
+            "page_count": len(order),
+            "file_size": len(combined),
+            "file_hash": compute_sha256_bytes(combined),
+            "extracted_text": _join_blocks(*texts),
+        }
+        fields.update(extra_fields or {})
+        try:
+            updated = self.db.update_scan(target["id"], fields)
+        except Exception:
+            logger.exception(
+                "Scan #%s: its stored file now has %s pages, but the index could not be updated. "
+                "Do not add the pages again; check this scan.",
+                target["id"],
+                len(order),
+            )
+            raise
+        self._write_cache(file_id, combined)
+        logger.info("Added %s page(s) to scan #%s (%s)", len(added_pdf.pages), target["id"], position)
+        return updated or target
+
+    def merge_scans(self, source_id: int, target_id: int, position: str = "end") -> Dict[str, Any]:
+        """Add the source scan's pages to the target scan, then remove the source.
+
+        The source's file is sent to the provider's Trash and its record deleted only after
+        the target holds the pages. If the Trash step fails, the pages stay added, the source
+        stays a scan, and the result says so.
+        """
+        if source_id == target_id:
+            raise CombineRefusedError("A scan cannot be merged into itself.")
+        with self._combining(source_id, target_id):
+            source = self._scan_for_combining(source_id, LABEL_SOURCE)
+            target = self._scan_for_combining(target_id, LABEL_TARGET)
+            self._require_storage_for_combining()
+
+            source_data = self._fetch_for_combining(source["drive_file_id"])
+            read_pdf(source_data, LABEL_SOURCE)  # refuse before the target is downloaded
+
+            extra: Dict[str, Any] = {}
+            if (source.get("notes") or "").strip():
+                extra["notes"] = _join_blocks(target.get("notes") or "", source["notes"])
+
+            updated = self._append_pages(
+                target, source_data, source.get("extracted_text") or "", LABEL_SOURCE, position, extra
+            )
+            result: Dict[str, Any] = {
+                "target": updated,
+                "previous_version_kept": "keeps_versions" in self.storage.capabilities,
+                "source_removed": True,
+                "warning": "",
+            }
+
+            try:
+                self.storage.trash_file(source["drive_file_id"])
+            except Exception as exc:
+                logger.warning("Merged scan #%s into #%s but could not trash the source: %s", source_id, target_id, exc)
+                result["source_removed"] = False
+                result["warning"] = (
+                    f'The pages were added, but "{source["current_filename"]}" could not be moved to '
+                    f"{self.storage.display_name} Trash: {exc}. Delete it yourself, and do not merge it again."
+                )
+                return result
+
+            self._cache_path(source["drive_file_id"]).unlink(missing_ok=True)
+            self.db.delete_scan(source_id)
+            return result
+
+    def add_pages(self, scan_id: int, data: bytes, position: str = "end") -> Dict[str, Any]:
+        """Add the pages of an uploaded PDF to a scan. The upload never becomes a scan."""
+        with self._combining(scan_id):
+            target = self._scan_for_combining(scan_id, LABEL_TARGET)
+            read_pdf(data, LABEL_UPLOAD)  # refuse before storage is contacted
+            self._require_storage_for_combining()
+
+            added_text, _pages = extract_pdf_info_bytes(data, PDF_MIME)
+            updated = self._append_pages(target, data, added_text, LABEL_UPLOAD, position)
+            return {
+                "target": updated,
+                "previous_version_kept": "keeps_versions" in self.storage.capabilities,
+            }
 
     def delete_scan(self, scan_id: int, trash_in_drive: bool = True) -> bool:
         """Trash the stored file, then remove the record.

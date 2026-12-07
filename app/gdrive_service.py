@@ -88,7 +88,7 @@ class GoogleDriveStorage:
 
     name = "google_drive"
     display_name = "Google Drive"
-    capabilities: FrozenSet[str] = frozenset()
+    capabilities: FrozenSet[str] = frozenset({"keeps_versions"})
 
     def __init__(self, data_dir: Optional[Path] = None, client: Any = None) -> None:
         """`client` is a ready Drive API client; when given, no sign-in is needed (tests)."""
@@ -519,6 +519,52 @@ class GoogleDriveStorage:
             )
             created.setdefault("name", final_name)
             return _to_stored_file(created)
+
+    def replace_file_content(self, file_id: str, data: bytes, mime_type: str) -> StoredFile:
+        """Replace a file's content in place, keeping the version it had as a kept revision.
+
+        Drive drops old revisions of a binary file after 30 days unless a revision is marked
+        keep-forever. The mark is set on the current revision first, then the content is
+        replaced, so a failure at either step leaves the file as it was. (The
+        `keepRevisionForever` option of the update call marks the new revision, not the one
+        being replaced, so it is not used.)
+        """
+        with self._lock:
+            svc = self._get_service()
+            try:
+                meta = svc.files().get(fileId=file_id, fields="id, headRevisionId").execute()
+            except HttpError as exc:
+                if _is_not_found(exc):
+                    raise StorageFileNotFoundError(self._not_found_message()) from exc
+                raise
+
+            head_revision = meta.get("headRevisionId")
+            if not head_revision:
+                raise RuntimeError(
+                    "Google Drive did not report a current version for this file, "
+                    "so its earlier version could not be kept"
+                )
+            try:
+                svc.revisions().update(
+                    fileId=file_id, revisionId=head_revision, body={"keepForever": True}
+                ).execute()
+            except HttpError as exc:
+                if _is_not_found(exc):
+                    raise StorageFileNotFoundError(self._not_found_message()) from exc
+                raise RuntimeError(
+                    "Google Drive could not mark the current version to be kept forever "
+                    f"(a file can keep at most 200 versions this way): {exc}"
+                ) from exc
+
+            media = MediaIoBaseUpload(io.BytesIO(data), mimetype=mime_type, resumable=len(data) > 5 * 1024 * 1024)
+            try:
+                updated = svc.files().update(fileId=file_id, media_body=media, fields=FILE_FIELDS).execute()
+            except HttpError as exc:
+                if _is_not_found(exc):
+                    raise StorageFileNotFoundError(self._not_found_message()) from exc
+                raise
+            updated.setdefault("id", file_id)
+            return _to_stored_file(updated)
 
     def trash_file(self, file_id: str) -> None:
         """Move a file to Google Drive Trash (recoverable).

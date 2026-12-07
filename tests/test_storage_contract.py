@@ -213,6 +213,82 @@ def test_a_trashed_name_is_free_again(storage):
     assert storage.upload_file("W2.pdf", b"y", PDF, folder).name == "W2.pdf"
 
 
+# ─── Replacing a file's content ───────────────────────────────────────────────
+
+
+def test_replaced_content_is_what_is_read_back(storage):
+    folder = storage.ensure_folder("Taxes")
+    uploaded = storage.upload_file("Invoice.pdf", b"%PDF-one-page", PDF, folder)
+
+    storage.replace_file_content(uploaded.id, b"%PDF-two-pages-and-more", PDF)
+
+    assert storage.download_file(uploaded.id) == b"%PDF-two-pages-and-more"
+
+
+def test_replace_keeps_the_id_name_and_folder(storage):
+    folder = storage.ensure_folder("Taxes")
+    other_folder = storage.ensure_folder("Banking")
+    uploaded = storage.upload_file("Invoice.pdf", b"old", PDF, folder)
+
+    replaced = storage.replace_file_content(uploaded.id, b"new and longer", PDF)
+
+    assert isinstance(replaced, StoredFile)
+    assert replaced.id == uploaded.id
+    assert replaced.name == "Invoice.pdf"
+    assert replaced.size == len(b"new and longer")
+    assert replaced.web_url == uploaded.web_url
+    assert [(f.id, f.name) for f in storage.list_files(folder)] == [(uploaded.id, "Invoice.pdf")]
+    assert storage.list_files(other_folder) == []
+
+
+def test_replace_leaves_other_files_untouched(storage):
+    folder = storage.ensure_folder("Taxes")
+    target = storage.upload_file("Invoice.pdf", b"old", PDF, folder)
+    neighbour = storage.upload_file("Receipt.pdf", b"receipt", PDF, folder)
+
+    storage.replace_file_content(target.id, b"new", PDF)
+
+    assert storage.download_file(neighbour.id) == b"receipt"
+    assert [f.name for f in storage.list_files(folder)] == ["Invoice.pdf", "Receipt.pdf"]
+
+
+def test_replace_can_be_repeated(storage):
+    folder = storage.ensure_folder("Taxes")
+    uploaded = storage.upload_file("Invoice.pdf", b"one", PDF, folder)
+
+    storage.replace_file_content(uploaded.id, b"two", PDF)
+    storage.replace_file_content(uploaded.id, b"three", PDF)
+
+    assert storage.download_file(uploaded.id) == b"three"
+    assert len(storage.list_files(folder)) == 1
+
+
+def test_replace_of_a_missing_file_is_not_found_and_creates_nothing(storage):
+    folder = storage.ensure_folder("Taxes")
+
+    with pytest.raises(StorageFileNotFoundError):
+        storage.replace_file_content("no-such-file-id", b"new", PDF)
+
+    assert storage.list_files(folder) == []
+    assert storage.list_files("") == []
+
+
+def test_keeping_versions_is_declared_by_name(storage):
+    """The operation is required either way; the capability only says whether the old content is kept."""
+    assert storage.capabilities <= {"keeps_versions"}
+    folder = storage.ensure_folder("Taxes")
+    uploaded = storage.upload_file("Invoice.pdf", b"old", PDF, folder)
+
+    assert storage.replace_file_content(uploaded.id, b"new", PDF).id == uploaded.id
+
+
+def test_the_checks_run_with_and_without_kept_versions():
+    built = [factory(None)[0] for _name, factory in STORAGE_FACTORIES]
+
+    assert any("keeps_versions" in s.capabilities for s in built)
+    assert any("keeps_versions" not in s.capabilities for s in built)
+
+
 # ─── Not connected ────────────────────────────────────────────────────────────
 
 
@@ -231,6 +307,7 @@ def test_every_operation_raises_the_defined_error_when_not_connected(provider):
         lambda: storage.download_file(uploaded.id),
         lambda: storage.move_file(uploaded.id, "x.pdf", folder),
         lambda: storage.upload_file("y.pdf", b"y", PDF, folder),
+        lambda: storage.replace_file_content(uploaded.id, b"z", PDF),
         lambda: storage.trash_file(uploaded.id),
     ]
     for call in calls:
@@ -273,6 +350,7 @@ def test_the_interface_has_the_documented_operations():
             "download_file",
             "move_file",
             "upload_file",
+            "replace_file_content",
             "trash_file",
         ]
     )

@@ -34,6 +34,20 @@ def make_pdf_bytes(lines: List[str]) -> bytes:
     return buf.getvalue()
 
 
+def make_pdf_pages(pages: List[List[str]]) -> bytes:
+    """A PDF with one page per entry; each entry is that page's lines of text."""
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf, pagesize=letter)
+    for lines in pages:
+        y = 750
+        for line in lines:
+            c.drawString(72, y, line)
+            y -= 20
+        c.showPage()
+    c.save()
+    return buf.getvalue()
+
+
 def _stub() -> StubClassifier:
     return state.classifier
 
@@ -75,6 +89,16 @@ def classifier_unconfigured():
 
 @pytest.fixture()
 def isolated_drive_app(tmp_path: Path, monkeypatch):
+    yield from _isolated_app(tmp_path, monkeypatch, keeps_versions=True)
+
+
+@pytest.fixture()
+def isolated_drive_app_without_versions(tmp_path: Path, monkeypatch):
+    """The same app on a storage provider that cannot keep a file's earlier content."""
+    yield from _isolated_app(tmp_path, monkeypatch, keeps_versions=False)
+
+
+def _isolated_app(tmp_path: Path, monkeypatch, keeps_versions: bool):
     import app.config as cfg_mod
 
     data_dir = tmp_path / "data"
@@ -94,7 +118,7 @@ def isolated_drive_app(tmp_path: Path, monkeypatch):
             FolderRule(name="Banking", description="Bank statements"),
         ],
     )
-    fake_drive = FakeStorage(data_dir)
+    fake_drive = FakeStorage(data_dir, keeps_versions=keeps_versions)
 
     state._cfg = cfg
     state.db = ScanDatabase(db_path=tmp_path / "test.db")

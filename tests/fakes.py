@@ -27,15 +27,22 @@ class FakeStorage:
     """In-memory storage provider.
 
     Tests read `files` and `folders` directly. Each file is a dictionary with `id`, `name`,
-    `parent`, `data`, `mimeType`, `trashed`, and `webViewLink`.
+    `parent`, `data`, `mimeType`, `trashed`, `webViewLink`, and `versions` (the content the
+    file had before each `replace_file_content`, oldest first).
+
+    Built with `keeps_versions=False`, it stands in for a provider that cannot keep earlier
+    content: `versions` then stays empty.
     """
 
     name = "fake"
     display_name = "Google Drive"  # the HTTP tests pin today's wording, which names it
-    capabilities: FrozenSet[str] = frozenset()
+    capabilities: FrozenSet[str] = frozenset({"keeps_versions"})
 
-    def __init__(self, data_dir: Optional[Path] = None) -> None:
+    def __init__(self, data_dir: Optional[Path] = None, keeps_versions: bool = True) -> None:
         self.data_dir = data_dir
+        if not keeps_versions:
+            self.capabilities = frozenset()
+        self.fail_replace = False
         self.connected = True
         self.user_email = "owner@example.com"
         self.client_saved = False
@@ -92,6 +99,7 @@ class FakeStorage:
             "mimeType": mime_type,
             "trashed": False,
             "webViewLink": f"https://drive.google.com/file/d/{fid}/view",
+            "versions": [],
         }
         return self.files[fid]
 
@@ -167,6 +175,17 @@ class FakeStorage:
         final_name = unique_name(name, self._names_in(parent))
         return self._stored(self._add_file(final_name, data, mime_type, parent))
 
+    def replace_file_content(self, file_id: str, data: bytes, mime_type: str) -> StoredFile:
+        self._require_connected()
+        f = self._require_file(file_id)
+        if self.fail_replace:
+            raise RuntimeError("Simulated Google Drive failure while replacing the file's content")
+        if "keeps_versions" in self.capabilities:
+            f["versions"].append(f["data"])
+        f["data"] = data
+        f["mimeType"] = mime_type
+        return self._stored(f)
+
     def trash_file(self, file_id: str) -> None:
         """Trash a file. A file that no longer exists counts as done; any other failure raises."""
         if not file_id:
@@ -236,6 +255,16 @@ def _fake_storage_factory(tmp_path: Path) -> Tuple[StorageProvider, Callable[[],
     return storage, disconnect
 
 
+def _fake_storage_without_versions_factory(tmp_path: Path) -> Tuple[StorageProvider, Callable[[], None]]:
+    storage = FakeStorage(tmp_path, keeps_versions=False)
+
+    def disconnect() -> None:
+        storage.connected = False
+
+    return storage, disconnect
+
+
 STORAGE_FACTORIES: List[Tuple[str, Callable[[Path], Tuple[StorageProvider, Callable[[], None]]]]] = [
     ("fake", _fake_storage_factory),
+    ("fake-without-versions", _fake_storage_without_versions_factory),
 ]

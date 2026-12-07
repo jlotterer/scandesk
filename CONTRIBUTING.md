@@ -75,6 +75,7 @@ It offers these operations. All are required.
 | `download_file(file_id)` | Returns a file's content. |
 | `move_file(file_id, name, folder_id)` | Renames and moves a file in place, keeping its ID. Never uploads. |
 | `upload_file(name, data, mime_type, folder_id)` | Adds a new file. |
+| `replace_file_content(file_id, data, mime_type)` | Replaces a file's content in place. The ID, name, folder, and link stay the same. |
 | `trash_file(file_id)` | Deletes recoverably. Returns normally if the file is already gone. |
 
 Rules that apply to every operation:
@@ -96,7 +97,17 @@ interface. `StoredFile.web_url` is always filled.
 
 ### Optional operations
 
-There are none yet. When a storage service cannot offer an operation that another can:
+There are no optional operations yet. There is one optional guarantee, declared the same
+way:
+
+| Name in `capabilities` | Guarantee |
+|---|---|
+| `keeps_versions` | `replace_file_content` leaves the content the file had before recoverable in the storage service, for as long as the service allows. |
+
+A provider without `keeps_versions` still replaces content. The workflow then tells the user
+that the earlier version was not kept.
+
+When a storage service cannot offer an operation that another can:
 
 1. Declare the operation in `StorageProvider` and say in its docstring that it is optional.
 2. Tie it to one name, and add that name to `capabilities` in each provider that offers it.
@@ -142,6 +153,9 @@ python -m pytest -q tests/test_storage_contract.py
 A provider is correct when it passes. To run the checks against a new provider, add one entry
 to `STORAGE_FACTORIES` in [tests/fakes.py](tests/fakes.py). An entry is a name and a function
 that returns a connected provider and a function that disconnects it.
+
+The list has two fakes: one that declares `keeps_versions` and one that does not. Every check
+runs against both, so a check must not assume the capability.
 
 The checks need a working store, so the Google Drive provider does not run them. Its own
 offline tests are in [tests/test_gdrive_provider.py](tests/test_gdrive_provider.py). They

@@ -223,8 +223,8 @@ see a check fail.
   searchable text. The user can run re-analyze on the scan.
 - **A source or file identical to the target** (the same document twice): allowed. The user
   may really have two copies of a page.
-- **A very large combined document**: the existing upload size limit applies to an added
-  file. A merge of two scans already in storage is not limited by it.
+- **A very large combined document**: ScanDesk has no upload size limit today, and this
+  feature adds none (plan research R10).
 - **The AI's view of the scan after a merge**: the stored summary, vendor, amount, and
   suggestion describe the target as it was. They are left alone; re-analyze remains available
   and is the user's choice.
@@ -393,4 +393,4 @@ see a check fail.
 - Exempting the earlier version from automatic cleanup uses storage space in the user's
   account. For household documents of a few pages this is accepted.
 - No new dependency is needed, because only PDFs are combined.
-- Existing limits (upload size, pages read for searchable text) apply unchanged.
+- The existing limit on pages read for searchable text applies unchanged.

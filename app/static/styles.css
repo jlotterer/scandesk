@@ -1390,6 +1390,156 @@ a.btn {
   background: var(--bg-subtle);
 }
 
+/* ─── Adding Pages (Merge into… / Add pages) ────────────────────────────────── */
+
+.pages-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 14px;
+  font-size: 12px;
+  color: var(--ink-secondary);
+}
+
+.pages-actions[hidden] {
+  display: none;
+}
+
+.pages-actions-links {
+  display: flex;
+  gap: 14px;
+}
+
+.modal.modal-narrow {
+  max-width: 520px;
+}
+
+.combine-intro {
+  margin: 0 0 14px;
+  font-size: 13px;
+  color: var(--ink-secondary);
+  overflow-wrap: anywhere;
+}
+
+.merge-results {
+  margin-top: 8px;
+  max-height: 216px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.merge-results-note {
+  padding: 12px;
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.merge-result {
+  display: block;
+  width: 100%;
+  padding: 8px 10px;
+  border: none;
+  border-bottom: 1px solid var(--border);
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+
+.merge-result:last-child {
+  border-bottom: none;
+}
+
+.merge-result:hover {
+  background: var(--bg-hover);
+}
+
+.merge-result:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.merge-result.selected {
+  background: var(--bg-selected);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.merge-result-name {
+  display: block;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-primary);
+  overflow-wrap: anywhere;
+}
+
+.merge-result-meta {
+  display: block;
+  margin-top: 2px;
+  font-size: 11.5px;
+  color: var(--ink-muted);
+}
+
+.position-choice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 18px;
+  margin: 14px 0 0;
+  padding: 0;
+  border: none;
+  font-size: 13px;
+  color: var(--ink-primary);
+}
+
+.position-choice legend {
+  float: left;
+  margin-right: 18px;
+  padding: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-secondary);
+}
+
+.position-choice label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.position-choice input {
+  accent-color: var(--accent);
+}
+
+.combine-summary {
+  margin: 14px 0 0;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--amber-soft);
+  border: 1px solid var(--amber-border);
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--ink-primary);
+  overflow-wrap: anywhere;
+}
+
+.combine-error {
+  margin: 14px 0 0;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--danger-soft);
+  border: 1px solid var(--danger-border);
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--danger);
+}
+
+.combine-summary[hidden],
+.combine-error[hidden] {
+  display: none;
+}
+
 .help-text {
   font-size: 12px;
   color: var(--ink-muted);

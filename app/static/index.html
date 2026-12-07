@@ -291,6 +291,14 @@
               <textarea id="f-notes" class="textarea" rows="2" placeholder="Add searchable notes (e.g. Paid via Visa, Reimbursement pending)…"></textarea>
             </div>
 
+            <div id="pages-actions" class="pages-actions" hidden>
+              <span id="pages-count-text" class="pages-count"></span>
+              <span class="pages-actions-links">
+                <button id="merge-btn" class="link-action" type="button">Merge into…</button>
+                <button id="add-pages-btn" class="link-action" type="button">Add pages</button>
+              </span>
+            </div>
+
             <div class="ai-box">
               <div class="ai-box-header">
                 <span class="ai-box-title">Gemini Classification · <span id="ai-confidence-text">—</span></span>
@@ -522,6 +530,76 @@
         <div class="modal-footer">
           <button id="settings-cancel-btn" class="btn" type="button">Cancel</button>
           <button id="settings-save-btn" class="btn btn-primary" type="submit">Save Settings</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Merge Into Another Scan -->
+  <div id="merge-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="merge-title">
+    <div class="modal modal-narrow">
+      <div class="modal-header">
+        <h2 id="merge-title">Merge into another scan</h2>
+        <button id="merge-close-btn" class="btn btn-icon btn-ghost" type="button" aria-label="Close">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <line x1="18" y1="6" x2="6" y2="18" />
+            <line x1="6" y1="6" x2="18" y2="18" />
+          </svg>
+        </button>
+      </div>
+      <form id="merge-form" novalidate>
+        <div class="modal-body">
+          <p class="combine-intro">Add the pages of <strong id="merge-source-name"></strong> to another scan.</p>
+          <div class="field">
+            <label for="merge-search">Scan to add them to</label>
+            <input id="merge-search" class="input" type="search" placeholder="Search by name, vendor, or text…" autocomplete="off" />
+          </div>
+          <div id="merge-results" class="merge-results" role="listbox" aria-label="Matching scans"></div>
+          <fieldset class="position-choice">
+            <legend>Where the pages go</legend>
+            <label><input type="radio" name="merge-position" value="end" checked /> At the end</label>
+            <label><input type="radio" name="merge-position" value="start" /> At the beginning</label>
+          </fieldset>
+          <p id="merge-summary" class="combine-summary" hidden></p>
+          <p id="merge-error" class="combine-error" role="alert" hidden></p>
+        </div>
+        <div class="modal-footer">
+          <button id="merge-cancel-btn" class="btn" type="button">Cancel</button>
+          <button id="merge-submit-btn" class="btn btn-primary" type="submit" disabled>Merge</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Add Pages From a File -->
+  <div id="add-pages-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="add-pages-title">
+    <div class="modal modal-narrow">
+      <div class="modal-header">
+        <h2 id="add-pages-title">Add pages</h2>
+        <button id="add-pages-close-btn" class="btn btn-icon btn-ghost" type="button" aria-label="Close">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <line x1="18" y1="6" x2="6" y2="18" />
+            <line x1="6" y1="6" x2="18" y2="18" />
+          </svg>
+        </button>
+      </div>
+      <form id="add-pages-form" novalidate>
+        <div class="modal-body">
+          <p class="combine-intro">Add the pages of a PDF to <strong id="add-pages-target-name"></strong>. The PDF does not become a separate scan.</p>
+          <div class="field">
+            <label for="add-pages-file">PDF to add</label>
+            <input id="add-pages-file" class="input" type="file" accept=".pdf,application/pdf" />
+          </div>
+          <fieldset class="position-choice">
+            <legend>Where the pages go</legend>
+            <label><input type="radio" name="add-pages-position" value="end" checked /> At the end</label>
+            <label><input type="radio" name="add-pages-position" value="start" /> At the beginning</label>
+          </fieldset>
+          <p id="add-pages-error" class="combine-error" role="alert" hidden></p>
+        </div>
+        <div class="modal-footer">
+          <button id="add-pages-cancel-btn" class="btn" type="button">Cancel</button>
+          <button id="add-pages-submit-btn" class="btn btn-primary" type="submit" disabled>Add pages</button>
         </div>
       </form>
     </div>

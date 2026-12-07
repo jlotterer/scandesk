@@ -285,3 +285,109 @@ def test_without_a_connection_every_operation_raises_the_neutral_error(tmp_path)
     ):
         with pytest.raises(StorageNotConnectedError):
             call()
+
+
+# ─── Replacing content (feature 004) ──────────────────────────────────────────
+
+
+def _calls(client: MagicMock) -> list:
+    """The Drive requests made, in order, as resource.method names."""
+    names = []
+    for call in client.mock_calls:
+        name = call[0]
+        if name in {"files().get", "revisions().update", "files().update", "files().create", "revisions().list"}:
+            names.append(name)
+    return names
+
+
+def test_replace_pins_the_current_version_before_replacing_the_content(client, storage):
+    _set_meta(client, {"id": "f1", "headRevisionId": "rev-7"})
+    _files(client).update.return_value.execute.return_value = {
+        "id": "f1",
+        "name": "Invoice.pdf",
+        "parents": ["taxes"],
+        "size": "4096",
+        "mimeType": "application/pdf",
+    }
+
+    replaced = storage.replace_file_content("f1", b"%PDF-combined", "application/pdf")
+
+    assert _calls(client) == ["files().get", "revisions().update", "files().update"]
+    pin = client.revisions.return_value.update.call_args.kwargs
+    assert pin == {"fileId": "f1", "revisionId": "rev-7", "body": {"keepForever": True}}
+    assert replaced.id == "f1"
+    assert replaced.name == "Invoice.pdf"
+    assert replaced.size == 4096
+
+
+def test_replace_sends_content_and_changes_nothing_else(client, storage):
+    _set_meta(client, {"id": "f1", "headRevisionId": "rev-7"})
+    _files(client).update.return_value.execute.return_value = {"id": "f1"}
+
+    storage.replace_file_content("f1", b"%PDF-combined", "application/pdf")
+
+    kwargs = _files(client).update.call_args.kwargs
+    assert kwargs["fileId"] == "f1"
+    assert kwargs["media_body"] is not None
+    assert kwargs["media_body"].mimetype() == "application/pdf"
+    assert "body" not in kwargs
+    assert "addParents" not in kwargs
+    assert "removeParents" not in kwargs
+    # keepRevisionForever would pin the new version, not the one being replaced.
+    assert "keepRevisionForever" not in kwargs
+    _files(client).create.assert_not_called()
+
+
+def test_a_failed_pin_stops_the_replace(client, storage):
+    _set_meta(client, {"id": "f1", "headRevisionId": "rev-7"})
+    client.revisions.return_value.update.return_value.execute.side_effect = _http_error(403)
+
+    with pytest.raises(RuntimeError) as raised:
+        storage.replace_file_content("f1", b"%PDF-combined", "application/pdf")
+
+    assert "kept forever" in str(raised.value)
+    _files(client).update.assert_not_called()
+
+
+def test_a_file_with_no_current_version_is_not_replaced(client, storage):
+    _set_meta(client, {"id": "f1"})
+
+    with pytest.raises(RuntimeError):
+        storage.replace_file_content("f1", b"%PDF-combined", "application/pdf")
+
+    client.revisions.return_value.update.assert_not_called()
+    _files(client).update.assert_not_called()
+
+
+@pytest.mark.parametrize("failing_step", ["get", "pin", "update"])
+def test_replace_of_a_missing_file_is_reported_as_not_found(client, storage, failing_step):
+    _set_meta(client, {"id": "f1", "headRevisionId": "rev-7"})
+    if failing_step == "get":
+        _files(client).get.return_value.execute.side_effect = _http_error(404)
+    elif failing_step == "pin":
+        client.revisions.return_value.update.return_value.execute.side_effect = _http_error(404)
+    else:
+        _files(client).update.return_value.execute.side_effect = _http_error(404)
+
+    with pytest.raises(StorageFileNotFoundError):
+        storage.replace_file_content("f1", b"%PDF-combined", "application/pdf")
+
+    if failing_step != "update":
+        _files(client).update.assert_not_called()
+
+
+def test_replace_reports_other_failures_as_they_are(client, storage):
+    _set_meta(client, {"id": "f1", "headRevisionId": "rev-7"})
+    _files(client).update.return_value.execute.side_effect = _http_error(500)
+
+    with pytest.raises(HttpError):
+        storage.replace_file_content("f1", b"%PDF-combined", "application/pdf")
+
+
+def test_the_google_provider_declares_that_it_keeps_versions():
+    assert "keeps_versions" in GoogleDriveStorage.capabilities
+
+
+def test_replace_without_a_connection_raises_the_neutral_error(tmp_path):
+    with pytest.raises(StorageNotConnectedError):
+        GoogleDriveStorage(data_dir=tmp_path).replace_file_content("x", b"y", "application/pdf")

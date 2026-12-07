@@ -274,6 +274,7 @@ class ScanDatabase:
             "error_message",
             "page_count",
             "file_size",
+            "file_hash",
         }
         updates: List[str] = []
         params: List[Any] = []

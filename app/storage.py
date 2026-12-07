@@ -58,6 +58,12 @@ class StorageProvider(Protocol):
     docstring, and tied to one name in `capabilities`. The workflow checks
     `name in storage.capabilities` before calling it and has a path that works without it.
     There are no optional operations yet.
+
+    A capability can also name a guarantee that not every service can give:
+
+    - `keeps_versions`: after `replace_file_content`, the content the file had before is
+      still recoverable through the provider's own tools, and is exempt from the provider's
+      automatic cleanup of old versions.
     """
 
     name: str
@@ -123,6 +129,20 @@ class StorageProvider(Protocol):
 
     def upload_file(self, name: str, data: bytes, mime_type: str, folder_id: str) -> StoredFile:
         """Add a new file. Same collision rule as `move_file`."""
+        ...
+
+    def replace_file_content(self, file_id: str, data: bytes, mime_type: str) -> StoredFile:
+        """Replace the content of an existing file, keeping its ID, name, and folder.
+
+        Afterward `download_file` returns `data`, and the returned `StoredFile` has the new
+        size. Never creates a file. Raises `StorageFileNotFoundError` when the file does not
+        exist, and then changes nothing. On any other failure it raises, and the content is
+        either fully replaced or not replaced at all.
+
+        A provider with the `keeps_versions` capability keeps the earlier content
+        recoverable. If it cannot guarantee that for this call, the call fails and the
+        content is not replaced.
+        """
         ...
 
     def trash_file(self, file_id: str) -> None:

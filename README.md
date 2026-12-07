@@ -21,6 +21,9 @@ Google sign-in token.
   Gemini's suggestion filled in, so you can check and approve them.
 - **Lets you correct anything.** Preview the PDF or its extracted text, edit the details, rename,
   move to another folder, re-analyze, or delete to Drive Trash.
+- **Combines documents.** Add a receipt to the invoice it belongs to. **Merge into…** adds one
+  scan's pages to another scan. **Add pages** adds the pages of a PDF from your computer. You
+  choose whether the pages go at the end or at the beginning.
 - **Searches everything.** Full-text search covers file names, vendors, tags, notes, and the text
   of every PDF.
 - **Accepts direct uploads.** You can add a file from the browser without the scanner.
@@ -103,6 +106,15 @@ seconds.
 - **Delete removes the record only after the file reaches Drive Trash.** If Drive is
   disconnected or the trash request fails, the scan stays in ScanDesk so you can try again. If the
   file is already gone from Drive, the record is removed.
+- **Only PDFs can be combined.** **Merge into…** and **Add pages** are not offered for JPG or
+  PNG scans, and the file you add must be a PDF that is not password-protected.
+- **Adding pages changes the file in Google Drive in place.** The scan keeps its name, folder,
+  details, and Drive link. Gemini is not asked again; choose **Re-analyze** if you want a new
+  analysis of the combined document.
+- **A merge cannot be undone inside ScanDesk, but nothing is lost.** To get the document back
+  as it was, open it in Google Drive, choose **File information → Manage versions**, and
+  download the earlier version, which ScanDesk marks **Keep forever**. The scan you merged is
+  in Google Drive Trash, where you can restore it for 30 days.
 - **There is no sign-in yet.** Anyone who can reach the port can use the app. Run it on a
   trusted home network and do not expose it to the internet.
 
