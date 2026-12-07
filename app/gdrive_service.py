@@ -1,43 +1,99 @@
-"""Native Google Drive API + OAuth 2.0 Desktop App integration for ScanDesk."""
+"""The Google Drive storage provider: Drive API calls, OAuth sign-in, and its connection routes.
+
+Everything specific to Google Drive is here. The filing workflow reaches it only through the
+`StorageProvider` operations declared in `app/storage.py`.
+"""
 
 from __future__ import annotations
 
+import html
 import io
 import json
 import logging
 import os
 import threading
+from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, FrozenSet, List, Optional
 from urllib.parse import parse_qs, urlparse
 
+from fastapi import APIRouter, File, HTTPException, UploadFile
+from fastapi import Request as HttpRequest
+from fastapi.responses import HTMLResponse
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
 from google_auth_oauthlib.flow import Flow
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 from googleapiclient.http import MediaIoBaseDownload, MediaIoBaseUpload
+from pydantic import BaseModel
 
 from . import config as cfg_mod
-from .file_ops import SUPPORTED_EXTENSIONS, is_supported_filename_or_mime, sanitize_filename
-from .storage import StorageNotConnectedError
+from .file_ops import unique_name
+from .storage import (
+    StorageFileNotFoundError,
+    StorageNotConnectedError,
+    StoredFile,
+    StoredFolder,
+)
 
 logger = logging.getLogger("scandesk.gdrive")
 
 SCOPES = ["https://www.googleapis.com/auth/drive"]
 FOLDER_MIME = "application/vnd.google-apps.folder"
 OAUTH_REDIRECT_URI = "http://127.0.0.1:8765/api/drive/callback"
+FILE_FIELDS = "id, name, parents, webViewLink, size, mimeType, modifiedTime"
 
 
 def _escape_q(val: str) -> str:
     return val.replace("\\", "\\\\").replace("'", "\\'")
 
 
-class GoogleDriveService:
-    """Thread-safe Google Drive OAuth & file storage backend."""
+def _parent(folder_id: str) -> str:
+    """Drive's own name for the top of the user's storage is `root`."""
+    return folder_id or "root"
 
-    def __init__(self, data_dir: Optional[Path] = None) -> None:
+
+def _is_not_found(exc: HttpError) -> bool:
+    return getattr(exc.resp, "status", None) == 404
+
+
+def _to_stored_file(meta: Dict[str, Any]) -> StoredFile:
+    modified_at: Optional[datetime] = None
+    if meta.get("modifiedTime"):
+        try:
+            modified_at = datetime.fromisoformat(meta["modifiedTime"].replace("Z", "+00:00"))
+        except ValueError:
+            modified_at = None
+    size: Optional[int] = None
+    if meta.get("size") is not None:
+        try:
+            size = int(meta["size"])
+        except (TypeError, ValueError):
+            size = None
+    file_id = meta["id"]
+    return StoredFile(
+        id=file_id,
+        name=meta.get("name", ""),
+        parent_id=(meta.get("parents") or [""])[0],
+        mime_type=meta.get("mimeType", ""),
+        size=size,
+        modified_at=modified_at,
+        web_url=meta.get("webViewLink") or f"https://drive.google.com/file/d/{file_id}/view",
+    )
+
+
+class GoogleDriveStorage:
+    """Thread-safe Google Drive storage provider. Implements `StorageProvider`."""
+
+    name = "google_drive"
+    display_name = "Google Drive"
+    capabilities: FrozenSet[str] = frozenset()
+
+    def __init__(self, data_dir: Optional[Path] = None, client: Any = None) -> None:
+        """`client` is a ready Drive API client; when given, no sign-in is needed (tests)."""
         self._data_dir = data_dir
+        self._client = client
         self._lock = threading.RLock()
         self._pending_flows: Dict[str, Flow] = {}
         self._latest_flow: Optional[Flow] = None
@@ -220,10 +276,35 @@ class GoogleDriveService:
         return self._creds if self._creds.valid else None
 
     def is_connected(self) -> bool:
-        with self._lock:
-            return self._get_credentials() is not None
+        if self._client is not None:
+            return True
+        try:
+            with self._lock:
+                return self._get_credentials() is not None
+        except Exception:
+            return False
+
+    def account_label(self) -> str:
+        try:
+            return self.get_status()["user_email"]
+        except Exception:
+            return ""
+
+    def connection_details(self) -> Dict[str, Any]:
+        try:
+            return self.get_status()
+        except Exception:
+            return {
+                "has_client_credentials": False,
+                "client_id_masked": "",
+                "connected": False,
+                "user_email": "",
+                "redirect_uri": OAUTH_REDIRECT_URI,
+            }
 
     def _get_service(self):
+        if self._client is not None:
+            return self._client
         creds = self._get_credentials()
         if creds is None:
             raise StorageNotConnectedError(
@@ -249,7 +330,7 @@ class GoogleDriveService:
                 except Exception:
                     pass
 
-            connected = self._get_credentials() is not None
+            connected = self._client is not None or self._get_credentials() is not None
             if connected and not self._cached_email:
                 try:
                     svc = self._get_service()
@@ -266,13 +347,13 @@ class GoogleDriveService:
                 "redirect_uri": OAUTH_REDIRECT_URI,
             }
 
-    # ─── Google Drive Folder & File Operations ────────────────────────────────
+    # ─── Storage operations (the StorageProvider contract) ────────────────────
 
-    def list_folders(self, parent_id: str = "root") -> List[Dict[str, str]]:
-        """List non-trashed folders under parent_id so the user can pick Inbox/Archive in UI."""
+    def list_folders(self, parent_id: str = "") -> List[StoredFolder]:
+        """List non-trashed folders directly inside the parent, sorted by name."""
         with self._lock:
             svc = self._get_service()
-            q = f"'{_escape_q(parent_id)}' in parents and mimeType = '{FOLDER_MIME}' and trashed = false"
+            q = f"'{_escape_q(_parent(parent_id))}' in parents and mimeType = '{FOLDER_MIME}' and trashed = false"
             res = (
                 svc.files()
                 .list(
@@ -284,7 +365,7 @@ class GoogleDriveService:
                 )
                 .execute()
             )
-            return [{"id": f["id"], "name": f["name"]} for f in res.get("files", [])]
+            return [StoredFolder(id=f["id"], name=f["name"]) for f in res.get("files", [])]
 
     def _folder_exists(self, folder_id: str) -> bool:
         if not folder_id:
@@ -293,16 +374,19 @@ class GoogleDriveService:
             svc = self._get_service()
             meta = svc.files().get(fileId=folder_id, fields="id,trashed,mimeType").execute()
             return not meta.get("trashed", False) and meta.get("mimeType") == FOLDER_MIME
+        except StorageNotConnectedError:
+            raise
         except Exception:
             return False
 
-    def ensure_folder(self, name: str, parent_id: str = "root") -> str:
-        """Find or create a single non-trashed folder directly inside parent_id."""
+    def ensure_folder(self, name: str, parent_id: str = "") -> str:
+        """Find or create a single non-trashed folder directly inside the parent."""
         with self._lock:
             svc = self._get_service()
+            parent = _parent(parent_id)
             q = (
                 f"name = '{_escape_q(name)}' and "
-                f"'{_escape_q(parent_id)}' in parents and "
+                f"'{_escape_q(parent)}' in parents and "
                 f"mimeType = '{FOLDER_MIME}' and trashed = false"
             )
             res = svc.files().list(q=q, spaces="drive", fields="files(id, name)", pageSize=5).execute()
@@ -313,7 +397,7 @@ class GoogleDriveService:
             created = (
                 svc.files()
                 .create(
-                    body={"name": name, "mimeType": FOLDER_MIME, "parents": [parent_id]},
+                    body={"name": name, "mimeType": FOLDER_MIME, "parents": [parent]},
                     fields="id",
                 )
                 .execute()
@@ -321,40 +405,24 @@ class GoogleDriveService:
             logger.info("Created Google Drive folder '%s' (id=%s)", name, created["id"])
             return created["id"]
 
-    def ensure_folder_path(self, folder_path: str, explicit_id: str = "") -> str:
-        """Resolve an explicit folder ID or create/walk a '/'-separated path from My Drive root."""
+    def resolve_folder_path(self, path: str, known_id: str = "") -> str:
+        """Return `known_id` if it is an existing folder, else walk/create the path from the top."""
         with self._lock:
-            if explicit_id and self._folder_exists(explicit_id):
-                return explicit_id
-            segments = [s.strip() for s in (folder_path or "").replace("\\", "/").split("/") if s.strip()]
-            if not segments:
-                segments = ["Scans"]
-            parent = "root"
+            self._get_service()
+            if known_id and self._folder_exists(known_id):
+                return known_id
+            segments = [s.strip() for s in (path or "").replace("\\", "/").split("/") if s.strip()]
+            parent = ""
             for seg in segments:
                 parent = self.ensure_folder(seg, parent_id=parent)
             return parent
 
-    def ensure_archive_structure(self, cfg: cfg_mod.AppConfig) -> Dict[str, Any]:
-        """Ensure Archive root, _NeedsReview, and all configured destination subfolders exist on Drive."""
+    def list_files(self, folder_id: str) -> List[StoredFile]:
+        """List non-trashed files directly inside the folder, oldest first."""
         with self._lock:
-            archive_id = self.ensure_folder_path(cfg.drive_archive_folder, cfg.drive_archive_folder_id)
-            review_id = self.ensure_folder(cfg.review_subfolder, parent_id=archive_id)
-            folder_ids: Dict[str, str] = {}
-            for rule in cfg.folders:
-                folder_ids[rule.name] = self.ensure_folder(rule.name, parent_id=archive_id)
-            return {
-                "archive_id": archive_id,
-                "review_id": review_id,
-                "folder_ids": folder_ids,
-            }
-
-    def list_inbox_files(self, cfg: cfg_mod.AppConfig) -> List[Dict[str, Any]]:
-        """List supported PDF/image files currently waiting in the configured Drive Inbox folder."""
-        with self._lock:
-            inbox_id = self.ensure_folder_path(cfg.drive_inbox_folder, cfg.drive_inbox_folder_id)
             svc = self._get_service()
             q = (
-                f"'{_escape_q(inbox_id)}' in parents and "
+                f"'{_escape_q(_parent(folder_id))}' in parents and "
                 f"mimeType != '{FOLDER_MIME}' and trashed = false"
             )
             res = (
@@ -362,112 +430,95 @@ class GoogleDriveService:
                 .list(
                     q=q,
                     spaces="drive",
-                    fields="files(id, name, mimeType, size, createdTime, modifiedTime, webViewLink, parents)",
+                    fields=f"files({FILE_FIELDS}, createdTime)",
                     orderBy="createdTime asc",
                     pageSize=50,
                 )
                 .execute()
             )
-            items = []
-            for f in res.get("files", []):
-                if is_supported_filename_or_mime(f.get("name", ""), f.get("mimeType", "")):
-                    items.append(f)
-            return items
+            return [_to_stored_file(f) for f in res.get("files", [])]
 
-    def download_file_bytes(self, file_id: str) -> bytes:
-        """Download file bytes directly from Google Drive."""
+    def download_file(self, file_id: str) -> bytes:
+        """Download a file's bytes."""
         with self._lock:
             svc = self._get_service()
-            request = svc.files().get_media(fileId=file_id)
-            buf = io.BytesIO()
-            downloader = MediaIoBaseDownload(buf, request)
-            done = False
-            while not done:
-                _, done = downloader.next_chunk()
-            return buf.getvalue()
+            try:
+                request = svc.files().get_media(fileId=file_id)
+                buf = io.BytesIO()
+                downloader = MediaIoBaseDownload(buf, request)
+                done = False
+                while not done:
+                    _, done = downloader.next_chunk()
+                return buf.getvalue()
+            except HttpError as exc:
+                if _is_not_found(exc):
+                    raise StorageFileNotFoundError(self._not_found_message()) from exc
+                raise
 
-    def _resolve_unique_drive_name(
-        self, target_folder_id: str, desired_name: str, exclude_file_id: str = ""
-    ) -> str:
+    def _not_found_message(self) -> str:
+        return (
+            "This file was not found in Google Drive. "
+            "It may have been deleted or moved to Trash there."
+        )
+
+    def _names_in_folder(self, folder_id: str, exclude_file_id: str = "") -> List[str]:
         svc = self._get_service()
-        q = f"'{_escape_q(target_folder_id)}' in parents and trashed = false"
+        q = f"'{_escape_q(_parent(folder_id))}' in parents and trashed = false"
         res = svc.files().list(q=q, spaces="drive", fields="files(id, name)", pageSize=500).execute()
-        existing = {
-            f["name"].lower()
-            for f in res.get("files", [])
-            if f["id"] != exclude_file_id
-        }
-        if desired_name.lower() not in existing:
-            return desired_name
+        return [f["name"] for f in res.get("files", []) if f["id"] != exclude_file_id]
 
-        stem = Path(desired_name).stem
-        ext = Path(desired_name).suffix
-        counter = 2
-        while True:
-            alt = f"{stem}_{counter}{ext}"
-            if alt.lower() not in existing:
-                return alt
-            counter += 1
-
-    def move_and_rename_file(
-        self,
-        file_id: str,
-        desired_name: str,
-        target_folder_id: str,
-        ext: str = ".pdf",
-    ) -> Dict[str, Any]:
-        """Atomically rename and move an existing file inside Google Drive (zero re-upload)."""
+    def move_file(self, file_id: str, name: str, folder_id: str) -> StoredFile:
+        """Rename and move an existing file in one request. The file is never re-uploaded."""
         with self._lock:
             svc = self._get_service()
-            meta = svc.files().get(fileId=file_id, fields="id, name, parents, webViewLink").execute()
-            old_parents = meta.get("parents") or []
+            target = _parent(folder_id)
+            try:
+                meta = svc.files().get(fileId=file_id, fields="id, name, parents, webViewLink").execute()
+                old_parents = meta.get("parents") or []
 
-            sanitized = sanitize_filename(desired_name, expected_ext=ext)
-            unique_name = self._resolve_unique_drive_name(
-                target_folder_id, sanitized, exclude_file_id=file_id
-            )
+                final_name = unique_name(name, self._names_in_folder(target, exclude_file_id=file_id))
 
-            remove_parents = ",".join(p for p in old_parents if p != target_folder_id)
-            add_parents = target_folder_id if target_folder_id not in old_parents else None
+                remove_parents = ",".join(p for p in old_parents if p != target)
+                add_parents = target if target not in old_parents else None
 
-            update_kwargs: Dict[str, Any] = {
-                "fileId": file_id,
-                "body": {"name": unique_name},
-                "fields": "id, name, parents, webViewLink, size, mimeType",
-            }
-            if add_parents:
-                update_kwargs["addParents"] = add_parents
-            if remove_parents:
-                update_kwargs["removeParents"] = remove_parents
+                update_kwargs: Dict[str, Any] = {
+                    "fileId": file_id,
+                    "body": {"name": final_name},
+                    "fields": FILE_FIELDS,
+                }
+                if add_parents:
+                    update_kwargs["addParents"] = add_parents
+                if remove_parents:
+                    update_kwargs["removeParents"] = remove_parents
 
-            updated = svc.files().update(**update_kwargs).execute()
-            return updated
+                updated = svc.files().update(**update_kwargs).execute()
+            except HttpError as exc:
+                if _is_not_found(exc):
+                    raise StorageFileNotFoundError(self._not_found_message()) from exc
+                raise
+            updated.setdefault("id", file_id)
+            updated.setdefault("name", final_name)
+            return _to_stored_file(updated)
 
-    def upload_file_bytes(
-        self,
-        desired_name: str,
-        data: bytes,
-        mime_type: str,
-        target_folder_id: str,
-        ext: str = ".pdf",
-    ) -> Dict[str, Any]:
-        """Upload raw file bytes directly into a Google Drive folder."""
+    def upload_file(self, name: str, data: bytes, mime_type: str, folder_id: str) -> StoredFile:
+        """Upload bytes as a new file in the folder."""
         with self._lock:
             svc = self._get_service()
-            sanitized = sanitize_filename(desired_name, expected_ext=ext)
-            unique_name = self._resolve_unique_drive_name(target_folder_id, sanitized)
+            target = _parent(folder_id)
+            final_name = unique_name(name, self._names_in_folder(target))
 
             media = MediaIoBaseUpload(io.BytesIO(data), mimetype=mime_type, resumable=len(data) > 5 * 1024 * 1024)
             created = (
                 svc.files()
                 .create(
-                    body={"name": unique_name, "parents": [target_folder_id]},
+                    body={"name": final_name, "parents": [target]},
                     media_body=media,
-                    fields="id, name, parents, webViewLink, size, mimeType",
+                    fields=FILE_FIELDS,
                 )
                 .execute()
             )
-            return created
+            created.setdefault("name", final_name)
+            return _to_stored_file(created)
 
     def trash_file(self, file_id: str) -> None:
         """Move a file to Google Drive Trash (recoverable).
@@ -482,7 +533,111 @@ class GoogleDriveService:
             try:
                 svc.files().update(fileId=file_id, body={"trashed": True}).execute()
             except HttpError as exc:
-                if getattr(exc.resp, "status", None) == 404:
+                if _is_not_found(exc):
                     logger.info("Google Drive file %s is already gone; nothing to trash", file_id)
                     return
                 raise
+
+
+# ─── Connection routes (specific to Google's sign-in; not part of the contract) ─
+
+
+class DriveClientCredentialsPayload(BaseModel):
+    client_id: str
+    client_secret: str
+
+
+class DriveOAuthFinishPayload(BaseModel):
+    redirect_url_or_code: str
+
+
+def build_connection_router(
+    get_storage: Callable[[], Any],
+    get_config: Callable[[], cfg_mod.AppConfig],
+    get_watcher: Callable[[], Any],
+    on_connected: Callable[[], None],
+) -> APIRouter:
+    """Build the routes that connect a Google account.
+
+    `get_storage` is called on every request, so whichever storage object the application
+    currently holds is the one used. `on_connected` runs after a successful sign-in.
+    """
+    router = APIRouter()
+
+    @router.get("/api/drive/status")
+    def drive_status():
+        cfg = get_config()
+        watcher = get_watcher()
+        status = get_storage().get_status()
+        status["drive_inbox_folder"] = cfg.drive_inbox_folder
+        status["drive_archive_folder"] = cfg.drive_archive_folder
+        status["last_sync_at"] = watcher.last_sync_at
+        status["last_error"] = watcher.last_error
+        return status
+
+    @router.post("/api/drive/credentials")
+    def save_drive_credentials(payload: DriveClientCredentialsPayload):
+        try:
+            return get_storage().save_client_credentials(payload.client_id, payload.client_secret)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @router.post("/api/drive/credentials/upload")
+    async def upload_drive_credentials_json(file: UploadFile = File(...)):
+        raw = (await file.read()).decode("utf-8", errors="replace")
+        try:
+            return get_storage().save_client_json(raw)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @router.post("/api/drive/auth/start")
+    def start_drive_auth():
+        try:
+            return get_storage().start_oauth_flow()
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @router.post("/api/drive/auth/finish")
+    def finish_drive_auth(payload: DriveOAuthFinishPayload):
+        try:
+            status = get_storage().finish_oauth_flow(payload.redirect_url_or_code)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"Google sign-in failed: {exc}")
+
+        # Create Drive archive folders right away and kick off first sync
+        try:
+            on_connected()
+        except Exception as exc:
+            logger.warning("Initial Drive folder setup warning: %s", exc)
+        return status
+
+    @router.get("/api/drive/callback", response_class=HTMLResponse)
+    def drive_oauth_callback(request: HttpRequest):
+        """Automatic callback if user signed in from the server's own localhost browser."""
+        try:
+            status = get_storage().finish_oauth_flow(str(request.url))
+            try:
+                on_connected()
+            except Exception:
+                pass
+            email = html.escape(status.get("user_email") or "your Google account")
+            return HTMLResponse(
+                f"<html><body style='font-family:sans-serif;padding:40px;max-width:520px;margin:auto;'>"
+                f"<h2>Google Drive Connected</h2>"
+                f"<p>Signed in as <strong>{email}</strong>. You can close this tab and return to ScanDesk.</p>"
+                f"<script>setTimeout(() => window.close(), 1800);</script></body></html>"
+            )
+        except Exception as exc:
+            return HTMLResponse(
+                f"<html><body style='font-family:sans-serif;padding:40px;'>"
+                f"<h2>Connection Error</h2><p>{html.escape(str(exc))}</p></body></html>",
+                status_code=400,
+            )
+
+    @router.post("/api/drive/disconnect")
+    def disconnect_drive():
+        return get_storage().disconnect()
+
+    return router

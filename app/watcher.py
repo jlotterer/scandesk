@@ -1,4 +1,4 @@
-"""Background Google Drive Inbox sync loop for ScanSnap Cloud arrivals."""
+"""Background loop that polls the storage inbox for newly arrived scans."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ logger = logging.getLogger("scandesk.watcher")
 
 
 class DriveSyncWatcher:
-    """Periodically polls the configured Google Drive Inbox folder for new ScanSnap Cloud uploads."""
+    """Periodically polls the configured inbox folder in storage for new scans."""
 
     def __init__(self, processor: ScanProcessor, config_getter) -> None:
         self.processor = processor
@@ -34,7 +34,7 @@ class DriveSyncWatcher:
             )
             self._thread.start()
         self.active = True
-        logger.info("Started Google Drive Inbox sync loop")
+        logger.info("Started %s inbox sync loop", self.processor.storage.display_name)
 
     def trigger_now(self) -> None:
         self._wake_event.set()
@@ -50,14 +50,14 @@ class DriveSyncWatcher:
         while not self._stop_event.is_set():
             self._wake_event.clear()
             cfg: AppConfig = self._get_config()
-            if self.processor.drive.is_connected():
+            if self.processor.storage.is_connected():
                 try:
                     self.processor.sync_drive_inbox(skip_very_recent=True)
                     self.last_sync_at = datetime.now(timezone.utc).isoformat()
                     self.last_error = ""
                 except Exception as exc:
                     self.last_error = str(exc)
-                    logger.warning("Google Drive sync error: %s", exc)
+                    logger.warning("%s sync error: %s", self.processor.storage.display_name, exc)
 
             interval = max(5, int(cfg.poll_interval_seconds or 15))
             self._wake_event.wait(interval)

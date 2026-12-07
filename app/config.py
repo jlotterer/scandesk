@@ -84,6 +84,8 @@ class AppConfig(BaseModel):
     auto_file_enabled: bool = Field(default=True)
     filename_template: str = Field(default="{date}_{vendor}_{title}")
     folders: List[FolderRule] = Field(default_factory=lambda: [f.model_copy() for f in DEFAULT_FOLDERS])
+    storage_provider: str = Field(default="google_drive")
+    ai_provider: str = Field(default="gemini")
 
     def effective_api_key(self) -> str:
         """Return API key from config or GEMINI_API_KEY / GOOGLE_API_KEY environment variable."""
@@ -97,6 +99,8 @@ class AppConfig(BaseModel):
     def folder_names(self) -> List[str]:
         return [f.name for f in self.folders]
 
+
+PROVIDER_SETTINGS = ("storage_provider", "ai_provider")
 
 _INVALID_FOLDER_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 
@@ -123,11 +127,28 @@ def load_config() -> AppConfig:
             raw = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
             cfg = AppConfig.model_validate(raw)
         except Exception:
-            cfg = AppConfig()
+            return AppConfig()
+        _record_providers(raw, cfg)
     else:
         cfg = AppConfig()
         save_config(cfg)
     return cfg
+
+
+def _record_providers(raw: dict, cfg: AppConfig) -> None:
+    """Add the provider settings to a config.json written before they existed.
+
+    Only the missing keys are added. Every other key and value in the file stays as it was,
+    so this does not go through `save_config`, which also cleans the folder list.
+    """
+    missing = {key: getattr(cfg, key) for key in PROVIDER_SETTINGS if key not in raw}
+    if not missing:
+        return
+    raw.update(missing)
+    try:
+        CONFIG_PATH.write_text(json.dumps(raw, indent=2, ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        pass
 
 
 def save_config(cfg: AppConfig) -> AppConfig:

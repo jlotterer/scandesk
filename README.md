@@ -122,15 +122,23 @@ Settings in `.env`:
 The `./data` folder holds the search index (`scandesk.db`), `config.json`, and the Google sign-in
 token. Back it up, and keep it private: it contains your API key and Drive access.
 
+`config.json` also records which storage and AI services this installation uses, as
+`storage_provider` (`google_drive`) and `ai_provider` (`gemini`). These are the only values
+available, and ScanDesk adds them to an existing `config.json` the first time it starts. If
+either names a service this version does not have, ScanDesk stops at startup and says so.
+
 ## Development
 
-The tests run offline against an in-memory stand-in for Google Drive. They need no Google
-account and no Gemini key.
+The tests run offline against an in-memory stand-in for Google Drive and a stub in place of
+Gemini. They need no Google account and no Gemini key.
 
 ```bash
 pip install -r requirements-dev.txt
 python -m pytest -q
 ```
+
+[CONTRIBUTING.md](CONTRIBUTING.md) explains how storage and AI providers sit behind interfaces,
+what each must do, and how to check a new one.
 
 The project is specified with [Spec Kit](https://github.com/github/spec-kit):
 
@@ -139,8 +147,8 @@ The project is specified with [Spec Kit](https://github.com/github/spec-kit):
 - [specs/001-scandesk-baseline](specs/001-scandesk-baseline/): how the app works today, including
   the HTTP API and data model
 - [specs/002-close-baseline-gaps](specs/002-close-baseline-gaps/): fixes in progress
-- [specs/003-provider-interfaces](specs/003-provider-interfaces/): draft plan for putting storage
-  and AI providers behind interfaces, so others can be added later
+- [specs/003-provider-interfaces](specs/003-provider-interfaces/): storage and AI providers
+  behind interfaces, so others can be added later
 
 ## License
 

@@ -154,9 +154,11 @@ plugin system would be cost with no user.
 ## Development Workflow & Quality Gates
 
 - **Module boundaries**: `config` (settings), `database` (index and search), `file_ops`
-  (pure filename, MIME, and PDF helpers), one module per storage provider, one module per AI
-  provider, `processor` (workflow orchestration), `watcher` (polling loop), `auth`
-  (sign-in), `main` (HTTP routes only). Routes MUST delegate to the processor or services.
+  (pure filename, MIME, and PDF helpers), `storage` (the storage interface), `classifier`
+  (the AI interface and result normalization), one module per storage provider, one module
+  per AI provider, `providers` (provider selection; the only module that imports a provider
+  module), `processor` (workflow orchestration), `watcher` (polling loop), `auth` (sign-in),
+  `main` (HTTP routes only). Routes MUST delegate to the processor or services.
 - **Style**: `from __future__ import annotations`, type hints on public functions, a module
   docstring stating the module's purpose, and a named `scandesk.<module>` logger.
 - **Dependencies**: runtime dependencies are listed in `requirements.txt`; test-only
@@ -183,10 +185,5 @@ constitution is amended; it is not silently ignored.
   the plan's Complexity Tracking table.
 - **Runtime guidance**: day-to-day instructions for coding agents belong in `CLAUDE.md`,
   which MUST NOT contradict this file.
-- **Transition**: Principle VI and the contract-test rule in Principle V describe interfaces
-  introduced by feature `003-provider-interfaces`. Until that feature is complete, the
-  existing `GoogleDriveService` method surface and `analyze_document_with_gemini` function
-  are treated as the interfaces, and work that would add methods to either waits for it. This
-  note is removed when 003 is done.
 
-**Version**: 2.0.1 | **Ratified**: 2026-12-05 | **Last Amended**: 2026-12-07
+**Version**: 2.0.2 | **Ratified**: 2026-12-05 | **Last Amended**: 2026-12-07

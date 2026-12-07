@@ -2,15 +2,13 @@
 
 from __future__ import annotations
 
-from unittest.mock import patch
+from conftest import classifier_returns, make_pdf_bytes
 
-from conftest import make_pdf_bytes
-
-from app.gemini_service import GeminiClassification
+from app.classifier import Classification
 
 
-def _classification(folder: str, confidence: float, title: str = "Statement") -> GeminiClassification:
-    return GeminiClassification(
+def _classification(folder: str, confidence: float, title: str = "Statement") -> Classification:
+    return Classification(
         document_date="2026-04-02",
         vendor="Harbor Credit Union",
         title=title,
@@ -24,9 +22,9 @@ def _classification(folder: str, confidence: float, title: str = "Statement") ->
     )
 
 
-def _ingest(client, fake_drive, cfg, classification: GeminiClassification) -> dict:
+def _ingest(client, fake_drive, cfg, classification: Classification) -> dict:
     fake_drive.drop_into_inbox(cfg, "scan_001.pdf", make_pdf_bytes(["Harbor Credit Union", "Statement"]))
-    with patch("app.processor.analyze_document_with_gemini", return_value=classification):
+    with classifier_returns(classification):
         resp = client.post("/api/drive/sync")
     assert resp.status_code == 200
     return resp.json()["items"][0]
@@ -42,7 +40,7 @@ def test_reanalyze_filed_scan_keeps_folder_and_location(isolated_drive_app):
     name_before = fake_drive.files[file_id]["name"]
 
     second_opinion = _classification("Taxes", 0.97, title="Interest-Statement")
-    with patch("app.processor.analyze_document_with_gemini", return_value=second_opinion):
+    with classifier_returns(second_opinion):
         resp = client.post(f"/api/scans/{scan['id']}/reanalyze")
 
     assert resp.status_code == 200
@@ -73,7 +71,7 @@ def test_reanalyze_review_scan_still_renames_and_files(isolated_drive_app):
     file_id = scan["drive_file_id"]
 
     confident = _classification("Taxes", 0.93, title="Form-1099-INT")
-    with patch("app.processor.analyze_document_with_gemini", return_value=confident):
+    with classifier_returns(confident):
         resp = client.post(f"/api/scans/{scan['id']}/reanalyze")
 
     assert resp.status_code == 200
@@ -91,7 +89,7 @@ def test_reanalyze_review_scan_below_threshold_stays_in_review(isolated_drive_ap
     file_id = scan["drive_file_id"]
 
     still_unsure = _classification("Medical", 0.6)
-    with patch("app.processor.analyze_document_with_gemini", return_value=still_unsure):
+    with classifier_returns(still_unsure):
         resp = client.post(f"/api/scans/{scan['id']}/reanalyze")
 
     assert resp.status_code == 200

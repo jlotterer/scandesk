@@ -7,7 +7,7 @@ import io
 import mimetypes
 import re
 from pathlib import Path
-from typing import Tuple
+from typing import Iterable, Tuple
 
 from pypdf import PdfReader
 
@@ -111,6 +111,22 @@ def build_filename_from_metadata(
         parts.append(re.sub(r"\s+", "-", title.strip()))
     raw = "_".join(parts) if parts else "Scanned_Document"
     return sanitize_filename(raw, expected_ext=ext)
+
+
+def unique_name(desired: str, existing_names: Iterable[str]) -> str:
+    """Return `desired`, or the next free `_2`, `_3` variant when that name is taken.
+
+    Names are compared without case. Every storage provider uses this, so the collision rule
+    is the same wherever a file is stored.
+    """
+    taken = {name.lower() for name in existing_names}
+    if desired.lower() not in taken:
+        return desired
+    stem, ext = Path(desired).stem, Path(desired).suffix
+    counter = 2
+    while f"{stem}_{counter}{ext}".lower() in taken:
+        counter += 1
+    return f"{stem}_{counter}{ext}"
 
 
 def compute_sha256_bytes(data: bytes) -> str:

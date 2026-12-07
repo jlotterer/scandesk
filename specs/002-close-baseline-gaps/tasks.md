@@ -158,6 +158,15 @@ details differ from the wording of some tasks below (003 research.md, R16):
 - Storage operations return `StoredFile` and `StoredFolder` objects, not dictionaries with
   Google's key names.
 
+**Checked against the implemented code on 2026-12-07** (003 tasks T033): feature 003 is
+complete and all of the above holds. Three more details for Part B:
+
+- `AppState.drive` and `ScanProcessor.drive` are now `storage`.
+- The workflow lists the inbox with `ScanProcessor.list_inbox_files()`, which filters
+  `storage.list_files(folder_id)` to supported types.
+- Tests supply a classifier result with `classifier_returns(...)` from `tests/conftest.py`,
+  not by patching a function.
+
 **Rule for Part B**: a task that adds a storage operation adds it to the protocol, the Google
 implementation, the fake, and the contract tests **in that one task** (Principle V).
 

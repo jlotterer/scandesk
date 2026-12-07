@@ -2,12 +2,10 @@
 
 from __future__ import annotations
 
-from unittest.mock import patch
-
-from conftest import make_pdf_bytes
+from conftest import classifier_returns, make_pdf_bytes
 
 from app.file_ops import sanitize_filename
-from app.gemini_service import GeminiClassification
+from app.classifier import Classification
 
 
 def test_filename_sanitization():
@@ -27,7 +25,7 @@ def test_google_drive_end_to_end_workflow(isolated_drive_app):
     ])
     w2_drive_id = fake_drive.drop_into_inbox(cfg, "20260201_001.pdf", w2_bytes)
 
-    high_conf = GeminiClassification(
+    high_conf = Classification(
         document_date="2026-01-31",
         vendor="Northstar Robotics",
         title="Form W-2",
@@ -40,7 +38,7 @@ def test_google_drive_end_to_end_workflow(isolated_drive_app):
         summary="2025 Form W-2 wage statement.",
         reasoning="Clearly labeled Form W-2.",
     )
-    with patch("app.processor.analyze_document_with_gemini", return_value=high_conf):
+    with classifier_returns(high_conf):
         r_sync = client.post("/api/drive/sync")
 
     assert r_sync.status_code == 200
@@ -58,7 +56,7 @@ def test_google_drive_end_to_end_workflow(isolated_drive_app):
         "Patient Balance Due: $245.50",
     ])
     dental_id = fake_drive.drop_into_inbox(cfg, "20260302_002.pdf", dental_bytes)
-    low_conf = GeminiClassification(
+    low_conf = Classification(
         document_date="2026-03-01",
         vendor="Bayview Dental",
         title="Dental Statement",
@@ -71,7 +69,7 @@ def test_google_drive_end_to_end_workflow(isolated_drive_app):
         summary="Dental statement for $245.50.",
         reasoning="Could be Medical or Receipts.",
     )
-    with patch("app.processor.analyze_document_with_gemini", return_value=low_conf):
+    with classifier_returns(low_conf):
         r_sync2 = client.post("/api/drive/sync")
 
     assert r_sync2.json()["processed_count"] == 1
@@ -115,7 +113,7 @@ def test_google_drive_end_to_end_workflow(isolated_drive_app):
 
     # 7. Upload directly via Web UI -> uploads to Google Drive + collision numbering (_2) + trash delete
     bill_bytes = make_pdf_bytes(["PG&E Electric Bill", "Total Due: $142.80"])
-    util_ai = GeminiClassification(
+    util_ai = Classification(
         document_date="2026-11-15",
         vendor="PG&E",
         title="Electric Bill",
@@ -127,7 +125,7 @@ def test_google_drive_end_to_end_workflow(isolated_drive_app):
         summary="Monthly PG&E bill.",
         reasoning="Utility bill.",
     )
-    with patch("app.processor.analyze_document_with_gemini", return_value=util_ai):
+    with classifier_returns(util_ai):
         r_up1 = client.post("/api/scans/upload", files={"file": ("a.pdf", bill_bytes, "application/pdf")})
         r_up2 = client.post("/api/scans/upload", files={"file": ("b.pdf", bill_bytes, "application/pdf")})
 

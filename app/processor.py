@@ -1,4 +1,8 @@
-"""Core document ingestion, Gemini auto-filing, review, rename/move, and preview caching on Google Drive."""
+"""Core document ingestion, AI auto-filing, review, rename/move, and preview caching.
+
+The workflow reaches storage and the AI service only through the `StorageProvider` and
+`Classifier` interfaces. It names neither provider.
+"""
 
 from __future__ import annotations
 
@@ -7,8 +11,9 @@ import tempfile
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
+from .classifier import ClassificationRequest, Classifier, normalize_classification
 from .config import AppConfig, sanitize_folder_name
 from .database import ScanDatabase
 from .file_ops import (
@@ -17,11 +22,10 @@ from .file_ops import (
     ext_for_mime,
     extract_pdf_info_bytes,
     guess_mime_type,
+    is_supported_filename_or_mime,
     sanitize_filename,
 )
-from .gdrive_service import GoogleDriveService
-from .gemini_service import analyze_document_with_gemini
-from .storage import StorageNotConnectedError
+from .storage import StorageNotConnectedError, StorageProvider, StoredFile
 
 logger = logging.getLogger("scandesk.processor")
 
@@ -30,16 +34,18 @@ MAX_CACHE_BYTES = 120 * 1024 * 1024  # 120 MB ephemeral in-container preview cac
 
 
 class ScanProcessor:
-    """Coordinates syncing new scans from Google Drive Inbox and managing files in Google Drive."""
+    """Coordinates syncing new scans from the storage inbox and managing files in storage."""
 
     def __init__(
         self,
         db: ScanDatabase,
-        drive: GoogleDriveService,
+        storage: StorageProvider,
+        classifier: Classifier,
         config_getter,
     ) -> None:
         self.db = db
-        self.drive = drive
+        self.storage = storage
+        self.classifier = classifier
         self._get_config = config_getter
         self._in_progress_lock = threading.Lock()
         self._in_progress_ids: set[str] = set()
@@ -49,7 +55,7 @@ class ScanProcessor:
     def cfg(self) -> AppConfig:
         return self._get_config()
 
-    # ─── Ephemeral Preview Cache (files live permanently ONLY on Google Drive) ─
+    # ─── Ephemeral Preview Cache (files live permanently ONLY in storage) ─────
 
     def _cache_path(self, drive_file_id: str) -> Path:
         safe = "".join(c for c in drive_file_id if c.isalnum() or c in "-_")
@@ -80,10 +86,10 @@ class ScanProcessor:
             pass
 
     def get_scan_bytes(self, scan: Dict[str, Any]) -> bytes:
-        """Return file bytes from ephemeral preview cache or stream straight from Google Drive."""
+        """Return file bytes from the ephemeral preview cache, or fetch them from storage."""
         file_id = scan.get("drive_file_id", "")
         if not file_id:
-            raise FileNotFoundError("This scan has no Google Drive file ID.")
+            raise FileNotFoundError(f"This scan has no {self.storage.display_name} file ID.")
 
         cached = self._cache_path(file_id)
         if cached.exists() and cached.stat().st_size > 0:
@@ -93,7 +99,7 @@ class ScanProcessor:
                 pass
             return cached.read_bytes()
 
-        data = self.drive.download_file_bytes(file_id)
+        data = self.storage.download_file(file_id)
         self._write_cache(file_id, data)
         return data
 
@@ -123,9 +129,20 @@ class ScanProcessor:
         summary = ""
         ai_reasoning = ""
 
-        if cfg.effective_api_key():
+        configured = self.classifier.is_configured()
+        if configured:
             try:
-                ai = analyze_document_with_gemini(data, mime_type, extracted_text, cfg)
+                request = ClassificationRequest(
+                    data=data,
+                    mime_type=mime_type,
+                    extracted_text=extracted_text,
+                    folders=list(cfg.folders),
+                    filename_pattern=cfg.filename_template,
+                    want_transcription=len(extracted_text.strip()) < 80,
+                )
+                ai = normalize_classification(
+                    self.classifier.classify(request), cfg.folders, cfg.confidence_threshold
+                )
                 suggested_folder = ai.folder
                 document_date = ai.document_date or ""
                 vendor = ai.vendor.strip()
@@ -145,19 +162,19 @@ class ScanProcessor:
                 if ai.transcribed_text.strip() and len(extracted_text.strip()) < 80:
                     extracted_text = ai.transcribed_text.strip()
             except Exception as exc:
-                logger.exception("Gemini classification failed for %s", original_filename)
+                logger.exception(
+                    "%s classification failed for %s", self.classifier.display_name, original_filename
+                )
                 ai_error = str(exc)
                 ai_reasoning = f"AI analysis error: {exc}"
                 confidence = 0.0
         else:
-            ai_reasoning = (
-                "Gemini API key not configured yet — add it in Settings → Gemini & Filing to enable automatic AI naming & filing."
-            )
+            ai_reasoning = self.classifier.not_configured_note
 
         should_auto_file = (
             cfg.auto_file_enabled
             and not ai_error
-            and bool(cfg.effective_api_key())
+            and configured
             and confidence >= cfg.confidence_threshold
         )
 
@@ -177,47 +194,89 @@ class ScanProcessor:
             "summary": summary,
             "ai_reasoning": ai_reasoning,
             "error_message": ai_error,
+            "classified": configured and not ai_error,
             "status": "filed" if should_auto_file else "needs_review",
         }
 
     def _drive_display_path(self, cfg: AppConfig, status: str, folder: str, filename: str) -> str:
         root = (cfg.drive_archive_folder or "Scans Archive").strip("/")
         sub = folder if status == "filed" else cfg.review_subfolder
-        return f"Google Drive / {root} / {sub} / {filename}"
+        return f"{self.storage.display_name} / {root} / {sub} / {filename}"
 
-    # ─── Sync Google Drive Inbox (ScanSnap Cloud drops PDFs here) ─────────────
+    # ─── Archive Structure ────────────────────────────────────────────────────
+
+    def ensure_archive_structure(self, cfg: Optional[AppConfig] = None) -> Dict[str, Any]:
+        """Ensure the archive root, the review folder, and every configured folder exist."""
+        cfg = cfg or self.cfg
+        archive_id = self.storage.resolve_folder_path(
+            cfg.drive_archive_folder or "Scans", cfg.drive_archive_folder_id
+        )
+        review_id = self.storage.ensure_folder(cfg.review_subfolder, archive_id)
+        folder_ids: Dict[str, str] = {}
+        for rule in cfg.folders:
+            folder_ids[rule.name] = self.storage.ensure_folder(rule.name, archive_id)
+        return {
+            "archive_id": archive_id,
+            "review_id": review_id,
+            "folder_ids": folder_ids,
+        }
+
+    def _place(self, cfg: AppConfig, info: Dict[str, Any], original_filename: str) -> Tuple[str, str]:
+        """Return the folder ID and the sanitized name a newly classified scan is stored under."""
+        structure = self.ensure_archive_structure(cfg)
+        folder = info["suggested_folder"]
+        if info["status"] == "filed":
+            target_folder_id = structure["folder_ids"].get(folder) or self.storage.ensure_folder(
+                folder, structure["archive_id"]
+            )
+            target_name = info["suggested_filename"]
+        else:
+            target_folder_id = structure["review_id"]
+            target_name = info["suggested_filename"] if info["classified"] else original_filename
+        return target_folder_id, sanitize_filename(target_name, expected_ext=info["ext"])
+
+    # ─── Sync the Storage Inbox (the scanner's cloud service drops files here) ─
+
+    def list_inbox_files(self, cfg: Optional[AppConfig] = None) -> List[StoredFile]:
+        """Supported documents currently waiting in the configured inbox folder, oldest first."""
+        cfg = cfg or self.cfg
+        inbox_id = self.storage.resolve_folder_path(
+            cfg.drive_inbox_folder or "Scans", cfg.drive_inbox_folder_id
+        )
+        return [
+            f
+            for f in self.storage.list_files(inbox_id)
+            if is_supported_filename_or_mime(f.name, f.mime_type)
+        ]
 
     def sync_drive_inbox(self, skip_very_recent: bool = False) -> List[Dict[str, Any]]:
-        """Check Google Drive Inbox for new scans from ScanSnap Cloud and process them."""
-        if not self.drive.is_connected():
+        """Check the storage inbox for new scans and process them."""
+        if not self.storage.is_connected():
             return []
 
-        cfg = self.cfg
-        files = self.drive.list_inbox_files(cfg)
+        files = self.list_inbox_files(self.cfg)
         results: List[Dict[str, Any]] = []
         now = datetime.now(timezone.utc)
 
-        for file_meta in files:
-            file_id = file_meta["id"]
-            if self.db.find_by_drive_file_id(file_id):
+        for stored in files:
+            if self.db.find_by_drive_file_id(stored.id):
                 continue
 
-            if skip_very_recent and file_meta.get("modifiedTime"):
+            if skip_very_recent and stored.modified_at is not None:
                 try:
-                    mod = datetime.fromisoformat(file_meta["modifiedTime"].replace("Z", "+00:00"))
-                    if (now - mod).total_seconds() < 4.0:
+                    if (now - stored.modified_at).total_seconds() < 4.0:
                         continue
                 except Exception:
                     pass
 
-            rec = self.ingest_drive_file(file_meta)
+            rec = self.ingest_drive_file(stored)
             if rec:
                 results.append(rec)
         return results
 
-    def ingest_drive_file(self, file_meta: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-        """Download bytes from Google Drive Inbox, classify with Gemini, and move/rename in Google Drive."""
-        file_id = file_meta["id"]
+    def ingest_drive_file(self, stored: StoredFile) -> Optional[Dict[str, Any]]:
+        """Download an inbox file, classify it, and move/rename it in place in storage."""
+        file_id = stored.id
         with self._in_progress_lock:
             if file_id in self._in_progress_ids:
                 return None
@@ -228,9 +287,9 @@ class ScanProcessor:
                 return None
 
             cfg = self.cfg
-            original_filename = file_meta.get("name", "scan.pdf")
-            mime_type = guess_mime_type(original_filename, file_meta.get("mimeType", ""))
-            data = self.drive.download_file_bytes(file_id)
+            original_filename = stored.name or "scan.pdf"
+            mime_type = guess_mime_type(original_filename, stored.mime_type)
+            data = self.storage.download_file(file_id)
             if not data:
                 return None
 
@@ -238,31 +297,13 @@ class ScanProcessor:
             file_hash = compute_sha256_bytes(data)
 
             info = self._classify_bytes(original_filename, data, mime_type, cfg)
-            structure = self.drive.ensure_archive_structure(cfg)
-
             status = info["status"]
             folder = info["suggested_folder"]
-            if status == "filed":
-                target_folder_id = structure["folder_ids"].get(folder) or self.drive.ensure_folder(
-                    folder, parent_id=structure["archive_id"]
-                )
-                target_name = info["suggested_filename"]
-            else:
-                target_folder_id = structure["review_id"]
-                target_name = (
-                    info["suggested_filename"]
-                    if cfg.effective_api_key() and not info["error_message"]
-                    else original_filename
-                )
+            target_folder_id, target_name = self._place(cfg, info, original_filename)
 
-            moved = self.drive.move_and_rename_file(
-                file_id=file_id,
-                desired_name=target_name,
-                target_folder_id=target_folder_id,
-                ext=info["ext"],
-            )
-            final_name = moved.get("name", target_name)
-            web_url = moved.get("webViewLink") or f"https://drive.google.com/file/d/{file_id}/view"
+            moved = self.storage.move_file(file_id, target_name, target_folder_id)
+            final_name = moved.name or target_name
+            web_url = moved.web_url
 
             record = self.db.insert_scan(
                 {
@@ -296,7 +337,7 @@ class ScanProcessor:
                 }
             )
             logger.info(
-                "Filed Google Drive scan #%s (%s) -> status=%s folder=%s conf=%.2f",
+                "Indexed inbox scan #%s (%s) -> status=%s folder=%s conf=%.2f",
                 record["id"],
                 final_name,
                 status,
@@ -308,45 +349,27 @@ class ScanProcessor:
             with self._in_progress_lock:
                 self._in_progress_ids.discard(file_id)
 
-    # ─── Direct Web UI Upload -> Google Drive ─────────────────────────────────
+    # ─── Direct Web UI Upload -> Storage ──────────────────────────────────────
 
     def ingest_upload(self, original_filename: str, data: bytes, mime_type: str = "") -> Dict[str, Any]:
-        """Classify uploaded bytes with Gemini and upload directly into the target Google Drive folder."""
-        if not self.drive.is_connected():
-            raise RuntimeError("Connect Google Drive first (Settings → Google Drive) before uploading scans.")
+        """Classify uploaded bytes and upload them directly into the target storage folder."""
+        if not self.storage.is_connected():
+            provider = self.storage.display_name
+            raise RuntimeError(f"Connect {provider} first (Settings → {provider}) before uploading scans.")
 
         cfg = self.cfg
         resolved_mime = guess_mime_type(original_filename, mime_type)
         file_hash = compute_sha256_bytes(data)
 
         info = self._classify_bytes(original_filename, data, resolved_mime, cfg)
-        structure = self.drive.ensure_archive_structure(cfg)
-
         status = info["status"]
         folder = info["suggested_folder"]
-        if status == "filed":
-            target_folder_id = structure["folder_ids"].get(folder) or self.drive.ensure_folder(
-                folder, parent_id=structure["archive_id"]
-            )
-            target_name = info["suggested_filename"]
-        else:
-            target_folder_id = structure["review_id"]
-            target_name = (
-                info["suggested_filename"]
-                if cfg.effective_api_key() and not info["error_message"]
-                else original_filename
-            )
+        target_folder_id, target_name = self._place(cfg, info, original_filename)
 
-        uploaded = self.drive.upload_file_bytes(
-            desired_name=target_name,
-            data=data,
-            mime_type=resolved_mime,
-            target_folder_id=target_folder_id,
-            ext=info["ext"],
-        )
-        file_id = uploaded["id"]
-        final_name = uploaded.get("name", target_name)
-        web_url = uploaded.get("webViewLink") or f"https://drive.google.com/file/d/{file_id}/view"
+        uploaded = self.storage.upload_file(target_name, data, resolved_mime, target_folder_id)
+        file_id = uploaded.id
+        final_name = uploaded.name or target_name
+        web_url = uploaded.web_url
         self._write_cache(file_id, data)
 
         return self.db.insert_scan(
@@ -381,7 +404,7 @@ class ScanProcessor:
             }
         )
 
-    # ─── Approve, Rename, Refile & Re-analyze in Google Drive ─────────────────
+    # ─── Approve, Rename, Refile & Re-analyze in Storage ──────────────────────
 
     def update_scan_and_file(
         self,
@@ -389,7 +412,7 @@ class ScanProcessor:
         updates: Dict[str, Any],
         force_approve: bool = False,
     ) -> Optional[Dict[str, Any]]:
-        """Update metadata and immediately rename/move the file inside Google Drive if changed."""
+        """Update metadata and immediately rename/move the file in storage if changed."""
         existing = self.db.get_scan(scan_id)
         if not existing:
             return None
@@ -425,29 +448,25 @@ class ScanProcessor:
         if drive_file_id and needs_drive_update:
             # Refuse before writing anything: the index must never say something the stored
             # file does not match. Metadata-only edits do not reach this branch.
-            if not self.drive.is_connected():
+            if not self.storage.is_connected():
+                provider = self.storage.display_name
                 raise StorageNotConnectedError(
-                    "Google Drive is not connected, so this scan cannot be renamed, moved, or filed. "
-                    "Reconnect it in Settings → Google Drive and try again."
+                    f"{provider} is not connected, so this scan cannot be renamed, moved, or filed. "
+                    f"Reconnect it in Settings → {provider} and try again."
                 )
-            structure = self.drive.ensure_archive_structure(cfg)
+            structure = self.ensure_archive_structure(cfg)
             if new_status == "filed":
-                target_folder_id = structure["folder_ids"].get(new_folder) or self.drive.ensure_folder(
-                    new_folder, parent_id=structure["archive_id"]
+                target_folder_id = structure["folder_ids"].get(new_folder) or self.storage.ensure_folder(
+                    new_folder, structure["archive_id"]
                 )
             else:
                 target_folder_id = structure["review_id"]
 
-            moved = self.drive.move_and_rename_file(
-                file_id=drive_file_id,
-                desired_name=desired_filename,
-                target_folder_id=target_folder_id,
-                ext=ext,
-            )
-            final_filename = moved.get("name", desired_filename)
+            moved = self.storage.move_file(drive_file_id, desired_filename, target_folder_id)
+            final_filename = moved.name or desired_filename
             drive_folder_id = target_folder_id
-            if moved.get("webViewLink"):
-                drive_web_url = moved["webViewLink"]
+            if moved.web_url:
+                drive_web_url = moved.web_url
 
         db_fields: Dict[str, Any] = {
             "status": new_status,
@@ -468,7 +487,7 @@ class ScanProcessor:
         return self.db.update_scan(scan_id, db_fields)
 
     def reanalyze_scan(self, scan_id: int) -> Optional[Dict[str, Any]]:
-        """Re-run Gemini on the Google Drive scan using current folder rules."""
+        """Re-run classification on a stored scan using the current folder rules."""
         existing = self.db.get_scan(scan_id)
         if not existing:
             return None
@@ -520,7 +539,7 @@ class ScanProcessor:
             return False
         file_id = existing.get("drive_file_id", "")
         if trash_in_drive and file_id:
-            self.drive.trash_file(file_id)
+            self.storage.trash_file(file_id)
         if file_id:
             self._cache_path(file_id).unlink(missing_ok=True)
         return self.db.delete_scan(scan_id)

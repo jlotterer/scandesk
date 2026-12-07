@@ -1,8 +1,11 @@
-"""FastAPI server for ScanDesk — ScanSnap iX1500 + Google Drive + Gemini AI."""
+"""FastAPI server for ScanDesk: HTTP routes over the filing workflow.
+
+Storage and the AI service are reached through the provider interfaces. Which providers are
+in use is decided in `app/providers.py`.
+"""
 
 from __future__ import annotations
 
-import html
 import inspect
 import logging
 import os
@@ -26,8 +29,8 @@ from .config import (
 )
 from .database import ScanDatabase
 from .file_ops import SUPPORTED_EXTENSIONS
-from .gdrive_service import GoogleDriveService
 from .processor import ScanProcessor
+from .providers import build_classifier, build_connection_router, build_storage
 from .storage import StorageFileNotFoundError, StorageNotConnectedError
 from .watcher import DriveSyncWatcher
 
@@ -45,8 +48,10 @@ class AppState:
         self._cfg_lock = threading.RLock()
         self._cfg: AppConfig = load_config()
         self.db = ScanDatabase()
-        self.drive = GoogleDriveService()
-        self.processor = ScanProcessor(self.db, self.drive, self.get_config)
+        # An unknown provider name raises UnknownProviderError here and stops startup.
+        self.storage = build_storage(self._cfg.storage_provider)
+        self.classifier = build_classifier(self._cfg.ai_provider, self.get_config)
+        self.processor = ScanProcessor(self.db, self.storage, self.classifier, self.get_config)
         self.watcher = DriveSyncWatcher(self.processor, self.get_config)
 
     def get_config(self) -> AppConfig:
@@ -133,15 +138,6 @@ class SettingsUpdatePayload(BaseModel):
     folders: List[FolderRule]
 
 
-class DriveClientCredentialsPayload(BaseModel):
-    client_id: str
-    client_secret: str
-
-
-class DriveOAuthFinishPayload(BaseModel):
-    redirect_url_or_code: str
-
-
 # ─── Frontend & Health Routes ─────────────────────────────────────────────────
 
 
@@ -164,131 +160,71 @@ def serve_favicon():
 @app.get("/api/health")
 def health():
     cfg = state.get_config()
-    drive_status = state.drive.get_status()
     return {
         "ok": True,
-        "storage": "google_drive",
-        "drive_connected": drive_status["connected"],
-        "drive_user": drive_status["user_email"],
+        "storage": cfg.storage_provider,
+        "storage_provider": cfg.storage_provider,
+        "ai_provider": cfg.ai_provider,
+        "drive_connected": state.storage.is_connected(),
+        "drive_user": state.storage.account_label(),
         "drive_inbox_folder": cfg.drive_inbox_folder,
         "drive_archive_folder": cfg.drive_archive_folder,
         "watcher_active": state.watcher.active,
         "last_sync_at": state.watcher.last_sync_at,
-        "has_api_key": bool(cfg.effective_api_key()),
+        "has_api_key": state.classifier.is_configured(),
         "model": cfg.gemini_model,
     }
 
 
-# ─── Google Drive OAuth & Sync Routes ─────────────────────────────────────────
+# ─── Storage Connection, Folder Browsing & Sync Routes ────────────────────────
 
 
-@app.get("/api/drive/status")
-def drive_status():
-    cfg = state.get_config()
-    status = state.drive.get_status()
-    status["drive_inbox_folder"] = cfg.drive_inbox_folder
-    status["drive_archive_folder"] = cfg.drive_archive_folder
-    status["last_sync_at"] = state.watcher.last_sync_at
-    status["last_error"] = state.watcher.last_error
-    return status
+def _on_storage_connected() -> None:
+    """Create the archive folders right away and start the first sync."""
+    state.processor.ensure_archive_structure()
+    state.watcher.trigger_now()
 
 
-@app.post("/api/drive/credentials")
-def save_drive_credentials(payload: DriveClientCredentialsPayload):
-    try:
-        return state.drive.save_client_credentials(payload.client_id, payload.client_secret)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-
-
-@app.post("/api/drive/credentials/upload")
-async def upload_drive_credentials_json(file: UploadFile = File(...)):
-    raw = (await file.read()).decode("utf-8", errors="replace")
-    try:
-        return state.drive.save_client_json(raw)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-
-
-@app.post("/api/drive/auth/start")
-def start_drive_auth():
-    try:
-        return state.drive.start_oauth_flow()
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-
-
-@app.post("/api/drive/auth/finish")
-def finish_drive_auth(payload: DriveOAuthFinishPayload):
-    try:
-        status = state.drive.finish_oauth_flow(payload.redirect_url_or_code)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Google sign-in failed: {exc}")
-
-    # Create Drive archive folders right away and kick off first sync
-    try:
-        state.drive.ensure_archive_structure(state.get_config())
-        state.watcher.trigger_now()
-    except Exception as exc:
-        logger.warning("Initial Drive folder setup warning: %s", exc)
-    return status
-
-
-@app.get("/api/drive/callback", response_class=HTMLResponse)
-def drive_oauth_callback(request: Request):
-    """Automatic callback if user signed in from the server's own localhost browser."""
-    try:
-        status = state.drive.finish_oauth_flow(str(request.url))
-        try:
-            state.drive.ensure_archive_structure(state.get_config())
-            state.watcher.trigger_now()
-        except Exception:
-            pass
-        email = html.escape(status.get("user_email") or "your Google account")
-        return HTMLResponse(
-            f"<html><body style='font-family:sans-serif;padding:40px;max-width:520px;margin:auto;'>"
-            f"<h2>Google Drive Connected</h2>"
-            f"<p>Signed in as <strong>{email}</strong>. You can close this tab and return to ScanDesk.</p>"
-            f"<script>setTimeout(() => window.close(), 1800);</script></body></html>"
-        )
-    except Exception as exc:
-        return HTMLResponse(
-            f"<html><body style='font-family:sans-serif;padding:40px;'>"
-            f"<h2>Connection Error</h2><p>{html.escape(str(exc))}</p></body></html>",
-            status_code=400,
-        )
-
-
-@app.post("/api/drive/disconnect")
-def disconnect_drive():
-    return state.drive.disconnect()
+# Connecting an account is specific to each storage service, so the provider supplies its own
+# routes. They read the current storage object on every request.
+_connection_router = build_connection_router(
+    state.get_config().storage_provider,
+    get_storage=lambda: state.storage,
+    get_config=state.get_config,
+    get_watcher=lambda: state.watcher,
+    on_connected=_on_storage_connected,
+)
+if _connection_router is not None:
+    app.include_router(_connection_router)
 
 
 @app.get("/api/drive/folders")
 def list_drive_folders(parent_id: str = Query(default="root")):
-    if not state.drive.is_connected():
-        raise HTTPException(status_code=400, detail="Google Drive is not connected yet.")
+    provider = state.storage.display_name
+    if not state.storage.is_connected():
+        raise HTTPException(status_code=400, detail=f"{provider} is not connected yet.")
     try:
-        return {"parent_id": parent_id, "folders": state.drive.list_folders(parent_id=parent_id)}
+        # `root` is what the frontend sends for the top of the user's storage.
+        folders = state.storage.list_folders("" if parent_id == "root" else parent_id)
+        return {"parent_id": parent_id, "folders": [{"id": f.id, "name": f.name} for f in folders]}
     except (StorageNotConnectedError, StorageFileNotFoundError):
         raise
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Failed to list Google Drive folders: {exc}")
+        raise HTTPException(status_code=502, detail=f"Failed to list {provider} folders: {exc}")
 
 
 @app.post("/api/drive/sync")
 def sync_drive_now():
-    if not state.drive.is_connected():
-        raise HTTPException(status_code=400, detail="Google Drive is not connected yet.")
+    provider = state.storage.display_name
+    if not state.storage.is_connected():
+        raise HTTPException(status_code=400, detail=f"{provider} is not connected yet.")
     try:
         processed = state.processor.sync_drive_inbox(skip_very_recent=False)
         return {"processed_count": len(processed), "items": processed}
     except (StorageNotConnectedError, StorageFileNotFoundError):
         raise
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Google Drive sync failed: {exc}")
+        raise HTTPException(status_code=502, detail=f"{provider} sync failed: {exc}")
 
 
 # ─── Scan CRUD & Search Routes ────────────────────────────────────────────────
@@ -298,15 +234,14 @@ def sync_drive_now():
 def get_stats():
     cfg = state.get_config()
     stats = state.db.get_stats()
-    drive_info = state.drive.get_status()
     stats["watcher_active"] = state.watcher.active
-    stats["drive_connected"] = drive_info["connected"]
-    stats["drive_user_email"] = drive_info["user_email"]
+    stats["drive_connected"] = state.storage.is_connected()
+    stats["drive_user_email"] = state.storage.account_label()
     stats["drive_inbox_folder"] = cfg.drive_inbox_folder
     stats["drive_archive_folder"] = cfg.drive_archive_folder
     stats["last_sync_at"] = state.watcher.last_sync_at
     stats["last_sync_error"] = state.watcher.last_error
-    stats["has_api_key"] = bool(cfg.effective_api_key())
+    stats["has_api_key"] = state.classifier.is_configured()
     stats["configured_folders"] = [f.model_dump() for f in cfg.folders]
     stats["confidence_threshold"] = cfg.confidence_threshold
     return stats
@@ -342,7 +277,7 @@ def get_scan(scan_id: int):
     rec = state.db.get_scan(scan_id)
     if not rec:
         raise HTTPException(status_code=404, detail="Scan not found")
-    rec["file_available"] = bool(rec.get("drive_file_id")) and state.drive.is_connected()
+    rec["file_available"] = bool(rec.get("drive_file_id")) and state.storage.is_connected()
     return rec
 
 
@@ -353,12 +288,15 @@ def serve_scan_file(scan_id: int, download: bool = Query(default=False)):
         raise HTTPException(status_code=404, detail="Scan not found")
     try:
         data = state.processor.get_scan_bytes(rec)
-    except StorageNotConnectedError:
+    except (StorageNotConnectedError, StorageFileNotFoundError):
         raise
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Could not fetch scan from Google Drive: {exc}")
+        raise HTTPException(
+            status_code=502,
+            detail=f"Could not fetch scan from {state.storage.display_name}: {exc}",
+        )
 
     disposition = "attachment" if download else "inline"
     safe_dl = rec["current_filename"].replace('"', "")
@@ -377,10 +315,12 @@ def update_scan(scan_id: int, payload: ScanUpdatePayload):
     except (StorageNotConnectedError, StorageFileNotFoundError):
         raise
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Failed to update scan in Google Drive: {exc}")
+        raise HTTPException(
+            status_code=502, detail=f"Failed to update scan in {state.storage.display_name}: {exc}"
+        )
     if not updated:
         raise HTTPException(status_code=404, detail="Scan not found")
-    updated["file_available"] = bool(updated.get("drive_file_id")) and state.drive.is_connected()
+    updated["file_available"] = bool(updated.get("drive_file_id")) and state.storage.is_connected()
     return updated
 
 
@@ -392,32 +332,31 @@ def approve_scan(scan_id: int, payload: Optional[ScanUpdatePayload] = None):
     except (StorageNotConnectedError, StorageFileNotFoundError):
         raise
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Failed to file scan in Google Drive: {exc}")
+        raise HTTPException(
+            status_code=502, detail=f"Failed to file scan in {state.storage.display_name}: {exc}"
+        )
     if not updated:
         raise HTTPException(status_code=404, detail="Scan not found")
-    updated["file_available"] = bool(updated.get("drive_file_id")) and state.drive.is_connected()
+    updated["file_available"] = bool(updated.get("drive_file_id")) and state.storage.is_connected()
     return updated
 
 
 @app.post("/api/scans/{scan_id}/reanalyze")
 def reanalyze_scan(scan_id: int):
-    cfg = state.get_config()
-    if not cfg.effective_api_key():
-        raise HTTPException(
-            status_code=400,
-            detail="Gemini API key is not configured. Add it in Settings → Gemini & Filing first.",
-        )
+    classifier = state.classifier
+    if not classifier.is_configured():
+        raise HTTPException(status_code=400, detail=classifier.not_configured_detail)
     try:
         updated = state.processor.reanalyze_scan(scan_id)
-    except StorageNotConnectedError:
+    except (StorageNotConnectedError, StorageFileNotFoundError):
         raise
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Gemini analysis failed: {exc}")
+        raise HTTPException(status_code=502, detail=f"{classifier.display_name} analysis failed: {exc}")
     if not updated:
         raise HTTPException(status_code=404, detail="Scan not found")
-    updated["file_available"] = bool(updated.get("drive_file_id")) and state.drive.is_connected()
+    updated["file_available"] = bool(updated.get("drive_file_id")) and state.storage.is_connected()
     return updated
 
 
@@ -430,7 +369,10 @@ def delete_scan(scan_id: int, trash_in_drive: bool = Query(default=True)):
     except Exception as exc:
         raise HTTPException(
             status_code=502,
-            detail=f"Could not move the file to Google Drive Trash, so the scan was kept: {exc}",
+            detail=(
+                f"Could not move the file to {state.storage.display_name} Trash, "
+                f"so the scan was kept: {exc}"
+            ),
         )
     if not ok:
         raise HTTPException(status_code=404, detail="Scan not found")
@@ -452,10 +394,14 @@ async def upload_scan(file: UploadFile = File(...)):
 
     try:
         record = state.processor.ingest_upload(orig_name, data, file.content_type or "")
+    except (StorageNotConnectedError, StorageFileNotFoundError):
+        raise
     except RuntimeError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Upload to Google Drive failed: {exc}")
+        raise HTTPException(
+            status_code=502, detail=f"Upload to {state.storage.display_name} failed: {exc}"
+        )
 
     record["file_available"] = True
     return record
@@ -487,7 +433,9 @@ def get_settings():
         "auto_file_enabled": cfg.auto_file_enabled,
         "filename_template": cfg.filename_template,
         "folders": [f.model_dump() for f in cfg.folders],
-        "drive": state.drive.get_status(),
+        "storage_provider": cfg.storage_provider,
+        "ai_provider": cfg.ai_provider,
+        "drive": state.storage.connection_details(),
     }
 
 
@@ -515,15 +463,18 @@ def update_settings(payload: SettingsUpdatePayload):
         auto_file_enabled=payload.auto_file_enabled,
         filename_template=payload.filename_template.strip() or "{date}_{vendor}_{title}",
         folders=payload.folders,
+        # The providers are not editable through the API; carry them forward.
+        storage_provider=current.storage_provider,
+        ai_provider=current.ai_provider,
     )
     saved = state.set_config(new_cfg)
 
-    # Ensure configured Drive folders exist immediately if connected
-    if state.drive.is_connected():
+    # Ensure the configured folders exist in storage immediately if connected
+    if state.storage.is_connected():
         try:
-            state.drive.ensure_archive_structure(saved)
+            state.processor.ensure_archive_structure(saved)
             state.watcher.trigger_now()
         except Exception as exc:
-            logger.warning("Could not sync folders to Google Drive: %s", exc)
+            logger.warning("Could not sync folders to %s: %s", state.storage.display_name, exc)
 
     return get_settings()
