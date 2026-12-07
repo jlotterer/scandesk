@@ -138,7 +138,10 @@ plugin system would be cost with no user.
 - **Configuration**: environment variables for deployment-level values (`SCANDESK_*`,
   `GEMINI_API_KEY`, `PUID`, `PGID`, `TZ`); everything the user tunes at runtime is in
   Settings and persisted to `config.json`. Invalid or unreadable config MUST fall back to
-  defaults rather than prevent startup.
+  defaults rather than prevent startup. The one exception: a readable, valid config that names
+  a storage or AI provider this version does not have MUST stop startup with a message naming
+  the unknown provider and the available ones. Falling back there would silently point a
+  different provider at the user's documents.
 - **Error mapping**: 400 for an unmet precondition (for example storage not connected), 401
   for a missing or invalid session, 404 for a missing scan or file, 422 for a request that
   fails field validation, 429 for too many sign-in attempts, and 502 for a storage or AI
@@ -186,4 +189,4 @@ constitution is amended; it is not silently ignored.
   are treated as the interfaces, and work that would add methods to either waits for it. This
   note is removed when 003 is done.
 
-**Version**: 2.0.0 | **Ratified**: 2026-12-05 | **Last Amended**: 2026-12-05
+**Version**: 2.0.1 | **Ratified**: 2026-12-05 | **Last Amended**: 2026-12-07
