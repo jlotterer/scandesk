@@ -1406,9 +1406,24 @@ a.btn {
   display: none;
 }
 
-.pages-actions-links {
+.pane-inspector-actions {
   display: flex;
-  gap: 14px;
+  align-items: center;
+  gap: 6px;
+}
+
+.inspector-action {
+  color: var(--ink-secondary);
+}
+
+.inspector-action.is-busy svg {
+  animation: inspector-action-spin 0.9s linear infinite;
+}
+
+@keyframes inspector-action-spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 .modal.modal-narrow {

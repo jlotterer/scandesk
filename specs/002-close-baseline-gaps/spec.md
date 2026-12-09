@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-05
 
-**Status**: Ready for implementation (analysis findings applied 2026-12-05)
+**Status**: Part A implemented (tasks T001–T015, commit `9b4165c`). Part B (T016–T072) is ready for implementation; its gate, feature 003, is complete.
 
 **Input**: User description: "Create a plan and tasks to address each of the 13 known gaps recorded in the baseline specification."
 

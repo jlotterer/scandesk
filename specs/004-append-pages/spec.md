@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-07
 
-**Status**: Draft
+**Status**: Implemented (2026-12-07, commit `0f1b321`)
 
 **Input**: User description: "Append pages to an existing scan. Let the user combine documents so that, for example, a receipt becomes extra pages of an invoice already in ScanDesk. Two entry points sharing one append routine: 'Merge into…' on any scan, and 'Add pages' by uploading a PDF. Pages go at the end (default) or the beginning. The target's stored file is changed in place and its previous version stays recoverable. PDF only. Depends on feature 003."
 

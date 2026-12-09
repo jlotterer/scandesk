@@ -83,7 +83,11 @@ Rules that apply to every operation:
 - A folder ID of `""` means the top of the user's storage.
 - When storage is not connected, every operation except the first three raises
   `StorageNotConnectedError`.
-- `download_file` and `move_file` raise `StorageFileNotFoundError` when the file does not exist.
+- `download_file`, `move_file`, and `replace_file_content` raise `StorageFileNotFoundError`
+  when the file does not exist.
+- `replace_file_content` replaces the content fully or not at all. A provider that declares
+  `keeps_versions` fails the call, and leaves the content as it was, if it cannot keep the
+  earlier version.
 - A file is never overwritten. If the name is taken in the target folder, `move_file` and
   `upload_file` store the file under the next free `_2`, `_3` name and return that name. Build
   the name with `unique_name` from [app/file_ops.py](app/file_ops.py), so the rule is the same
@@ -191,4 +195,7 @@ When an operation is added or changed, change these together, in one commit:
 
 Features are specified, planned, and tasked with
 [Spec Kit](https://github.com/github/spec-kit) under [specs/](specs/). The provider interfaces
-are feature [003-provider-interfaces](specs/003-provider-interfaces/).
+are feature [003-provider-interfaces](specs/003-provider-interfaces/). Feature
+[004-append-pages](specs/004-append-pages/) added `replace_file_content` and the
+`keeps_versions` guarantee. The [README](README.md#development) lists every feature and its
+state.

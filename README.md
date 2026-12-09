@@ -152,15 +152,16 @@ python -m pytest -q
 [CONTRIBUTING.md](CONTRIBUTING.md) explains how storage and AI providers sit behind interfaces,
 what each must do, and how to check a new one.
 
-The project is specified with [Spec Kit](https://github.com/github/spec-kit):
+The project is specified with [Spec Kit](https://github.com/github/spec-kit).
+[.specify/memory/constitution.md](.specify/memory/constitution.md) holds the rules every change
+follows. Each feature has a folder under [specs/](specs/):
 
-- [.specify/memory/constitution.md](.specify/memory/constitution.md): the rules every change
-  follows
-- [specs/001-scandesk-baseline](specs/001-scandesk-baseline/): how the app works today, including
-  the HTTP API and data model
-- [specs/002-close-baseline-gaps](specs/002-close-baseline-gaps/): fixes in progress
-- [specs/003-provider-interfaces](specs/003-provider-interfaces/): storage and AI providers
-  behind interfaces, so others can be added later
+| Feature | What it covers | State |
+|---------|----------------|-------|
+| [001-scandesk-baseline](specs/001-scandesk-baseline/) | The app as first released, including its HTTP API and data model. Later features record what they changed in their own `contracts/` and `data-model.md`. | Reference |
+| [002-close-baseline-gaps](specs/002-close-baseline-gaps/) | Fixes for 13 known gaps | Part A is done: the four fixes that keep the index consistent with Drive and make the sign-in page safe. Part B is not started. |
+| [003-provider-interfaces](specs/003-provider-interfaces/) | Storage and AI providers behind interfaces, so others can be added later | Done |
+| [004-append-pages](specs/004-append-pages/) | **Merge into…** and **Add pages** | Done |
 
 ## License
 

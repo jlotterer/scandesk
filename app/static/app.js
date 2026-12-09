@@ -177,6 +177,7 @@
     $("preview-empty").style.display = "flex";
     $("inspector-form").style.display = "none";
     $("inspector-empty").style.display = "flex";
+    $("inspector-actions").hidden = true;
   }
 
   // ─── Rendering: Stats & Filters ─────────────────────────────────────────────
@@ -425,6 +426,7 @@
   function renderInspector(scan) {
     $("inspector-empty").style.display = "none";
     $("inspector-form").style.display = "flex";
+    $("inspector-actions").hidden = false;
 
     const confPct = Math.round((scan.confidence || 0) * 100);
 
@@ -815,7 +817,10 @@
   }
 
   function renderPagesActions(scan) {
-    $("pages-actions").hidden = !isPdfScan(scan);
+    const isPdf = isPdfScan(scan);
+    $("pages-actions").hidden = !isPdf;
+    $("merge-btn").hidden = !isPdf;
+    $("add-pages-btn").hidden = !isPdf;
     $("pages-count-text").textContent = pagesLabel(scan.page_count);
   }
 
@@ -1306,7 +1311,8 @@
       if (!state.selectedScan) return;
       const btn = $("reanalyze-btn");
       btn.disabled = true;
-      btn.textContent = "Analyzing…";
+      btn.classList.add("is-busy");
+      btn.title = "Analyzing…";
       try {
         const updated = await api(`/api/scans/${state.selectedScan.id}/reanalyze`, {
           method: "POST",
@@ -1322,7 +1328,8 @@
         toast(err.message, "error");
       } finally {
         btn.disabled = false;
-        btn.textContent = "Re-analyze";
+        btn.classList.remove("is-busy");
+        btn.title = "Re-analyze with Gemini";
       }
     });
 
